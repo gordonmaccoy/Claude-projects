@@ -272,19 +272,24 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     const original = await owned(req.params.id, req.user);
     if (original.mode !== 'test') return res.status(400).json({ error: 'Calculator sessions have no test scores to export.' });
     const { session } = await store.mutate(req.params.id, s => exam.sweep(s));
-    const detail=req.query.detail==='1',pdf=req.query.format==='pdf';
+    const selected=require('./export-selection').selectExportStudents(session,req.query.studentIds);
+    const detail=req.query.detail==='1',pdf=req.query.format==='pdf',full=req.query.report==='full';
+    if(req.query.report && !['full','summary','detailed'].includes(req.query.report))return res.status(400).json({error:'Choose a valid report type.'});
+    if(full&&!pdf)return res.status(400).json({error:'Full Student Reports are available as PDF only.'});
     if(req.query.format && !['pdf','xlsx'].includes(req.query.format))return res.status(400).json({error:'Choose Excel or PDF.'});
-    const filename=exportFilename(session,detail).replace(/\.xlsx$/,pdf?'.pdf':'.xlsx');
+    const filename=exportFilename(session,detail).replace(/\.xlsx$/,full?' - Full Student Reports.pdf':pdf?'.pdf':'.xlsx');
+    res.set('Cache-Control','private, no-store');
     res.set('Content-Type',pdf?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.set('Content-Disposition', 'attachment; filename="examio-'+session.id+'.'+(pdf?'pdf':'xlsx')+'"; filename*=UTF-8\'\''+encodeURIComponent(filename).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase()));
-    res.send(pdf?await resultsPdf(session,detail):workbook(session,detail));
+    res.send(full?await require('./student-results-pdf').studentResultsPdf(selected):pdf?await resultsPdf(selected,detail):workbook(selected,detail));
   }));
   api.post('/sessions/:id/email-export',wrap(async(req,res)=>{
     const original=await owned(req.params.id,req.user);
     if(original.mode!=='test')return res.status(400).json({error:'Calculator sessions have no test scores to export.'});
     if(req.body.email!==undefined&&(typeof req.body.email!=='string'||req.body.email.trim().toLowerCase()!==req.user.email?.toLowerCase()))return res.status(400).json({error:'Grades can only be emailed to your signed-in email address.'});
     const {session}=await store.mutate(req.params.id,s=>exam.sweep(s));
-    try{res.json(await exportMailer.send({session,user:req.user,email:req.user.email,detail:req.body.detail,requestId:req.body.requestId}));}
+    const selected=require('./export-selection').selectExportStudents(session,req.body.studentIds);
+    try{res.json(await exportMailer.send({session:selected,user:req.user,email:req.user.email,detail:req.body.detail,requestId:req.body.requestId}));}
     catch(error){res.status(error.status||502).json({error:error.message});}
   }));
   const gameController=require('./game-routes').createGameController({store,origin});

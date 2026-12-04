@@ -10,16 +10,16 @@ const average=values=>values.length?values.reduce((total,value)=>total+value,0)/
 function detailedSheet(session,students) {
   const questions=session.test.questions;
   const answers=detailedResults(session).map(student=>student.answers);
-  const byNumber=new Map(session.students.map((student,index)=>[student.number,answers[index]]));
+  const byId=new Map(session.students.map((student,index)=>[student.id,answers[index]]));
   const submitted=students.filter(student=>student.result&&Number.isFinite(student.result.percentage));
   const rows=[{values:['Student number','Name','Score',...questions.map((_,index)=>'Question '+(index+1))],style:3}];
   for(const student of students){
-    const cells=byNumber.get(student.number);
+    const cells=byId.get(student.id);
     rows.push({values:[student.number,student.name,student.result?.pending?'Grading…':student.result?student.result.percentage/100:null,...cells.map(cell=>cell.status==='grading'?'Grading…':cell.answer?cell.answer+(cell.maxPoints&&questions[cell.number-1].type==='short'?' ('+cell.points+'/'+cell.maxPoints+')':''):(cell.status==='incorrect'?'Unanswered':null))],
       styles:[0,0,4,...cells.map(cell=>cell.status==='correct'?1:cell.status==='incorrect'?2:6)],
       height:wrappedHeight(cells.map(cell=>cell.answer))});
   }
-  rows.push({values:['Class average',null,average(submitted.map(student=>student.result.percentage/100)),...questions.map((_,index)=>average(submitted.filter(student=>byNumber.get(student.number)[index].status!=='grading').map(student=>(()=>{const a=byNumber.get(student.number)[index];return a.maxPoints?a.points/a.maxPoints:Number(a.status==='correct');})())))],
+  rows.push({values:['Class average',null,average(submitted.map(student=>student.result.percentage/100)),...questions.map((_,index)=>average(submitted.filter(student=>byId.get(student.id)[index].status!=='grading').map(student=>(()=>{const a=byId.get(student.id)[index];return a.maxPoints?a.points/a.maxPoints:Number(a.status==='correct');})())))],
     styles:[3,3,...Array(questions.length+1).fill(5)]});
   rows.push({values:['Question',null,null,...questions.map(question=>question.text)],style:6,height:wrappedHeight(questions.map(question=>question.text))});
   const keys=questions.map(question=>require('./grading').answerKey(question));
