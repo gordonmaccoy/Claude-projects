@@ -10,7 +10,7 @@ const {chromium}=require('playwright');
   await page.evaluate(()=>{
    const students=[{id:'a',name:'Alex',number:'1',deviceType:'iPad',result:null},{id:'b',name:'Beth',number:'2',result:null}];
    window.session={id:'one',mode:'test',students};window.payload={questions:['Capital?'],questionDetails:[{text:'Capital?'}],summaryStudents:students,students:students.map(s=>({...s,submitted:false,answers:[{status:'pending',answer:'',question:'Capital?'}]}))};
-   window.controller=createExamioLiveResults({api:async()=>structuredClone(payload),renderSummary:(host,session,visibility)=>{host.textContent='Summary: '+session.students.length;host.dataset.visibility=JSON.stringify(visibility);},openQuestion:(data,index)=>{window.clicked=data.questions[index];}});
+   window.controller=createExamioLiveResults({api:async()=>structuredClone(payload),renderSummary:(host,session,visibility)=>{host.textContent='Summary: '+session.students.length;host.dataset.visibility=JSON.stringify(visibility);for(const student of session.students){const details=document.createElement('details');details.dataset.studentId=student.id;const summary=document.createElement('summary');summary.textContent=student.name+' monitoring events';details.append(summary,document.createTextNode('Focus changed'));host.append(details);}},openQuestion:(data,index)=>{window.clicked=data.questions[index];}});
    controller.mount(document.querySelector('#one'),session);controller.mount(document.querySelector('#two'),{...session,id:'two'});
   });
   const first=page.locator('#one');
@@ -27,6 +27,17 @@ const {chromium}=require('playwright');
   assert.match(await first.textContent(),/Still to submit1/);assert.equal(await first.getByRole('switch',{name:'Show names',exact:true}).isChecked(),true);
   await first.getByRole('switch',{name:'Show scores',exact:true}).check();assert.match(await first.locator('tbody').textContent(),/1 \/ 1 · 100%/);
   for(const name of ['Delete results','Rename results','Download'])assert.equal(await first.getByRole('button',{name,exact:true}).count(),0);
+  await first.getByRole('button',{name:'Summary',exact:true}).click();
+  await first.locator('summary').first().click();
+  await page.waitForTimeout(50);
+  await page.evaluate(()=>{const old=document.querySelector('#one');const replacement=document.createElement('section');replacement.id='one';old.replaceWith(replacement);controller.mount(replacement,session);});
+  assert.equal(await first.locator('details').first().evaluate(el=>el.open),true);
+  assert.equal(await page.locator('#two details').first().evaluate(el=>el.open),false);
+  await page.evaluate(()=>controller.mount(document.querySelector('#one'),session));
+  assert.equal(await first.locator('details').first().evaluate(el=>el.open),true);
+  await first.locator('summary').first().click();await page.waitForTimeout(50);
+  await page.evaluate(()=>{const host=document.querySelector('#one');host.replaceChildren();controller.mount(host,session);});
+  assert.equal(await first.locator('details').first().evaluate(el=>el.open),false);
   await page.evaluate(()=>controller.reset());assert.equal(await first.textContent(),'');assert.deepEqual(errors,[]);
   console.log('Live results verified: draft answers, submission counts, question averages, question click, privacy toggles, independent sessions, reset.');
  }finally{await browser.close();}

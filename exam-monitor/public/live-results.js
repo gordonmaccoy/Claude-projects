@@ -3,11 +3,11 @@
  root.createExamioLiveResults=function({api,renderSummary,openQuestion,t=value=>value,isVisible=()=>true}){
   const states=new Map();let generation=0,busy=false;
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;};
-  function state(session){if(!states.has(session.id))states.set(session.id,{numbers:true,names:false,scores:false,view:'summary'});return states.get(session.id);}
+  function state(session){if(!states.has(session.id))states.set(session.id,{numbers:true,names:false,scores:false,view:'summary',expanded:new Set()});return states.get(session.id);}
   function draw(host,session){
    const s=state(session),data=s.data,students=data?.summaryStudents||session.students;
    const scroll=host.querySelector('.table-wrap')?.scrollLeft||0;
-   const expanded=new Set([...host.querySelectorAll('details[open][data-student-id]')].map(el=>el.dataset.studentId));
+   if(host.dataset.liveResults===session.id&&host.querySelector('details[data-student-id]'))s.expanded=new Set([...host.querySelectorAll('details[open][data-student-id]')].map(el=>el.dataset.studentId));
    host.replaceChildren();host.className='live-results';host.dataset.liveResults=session.id;
    const toolbar=node('div',null,'result-toolbar');toolbar.setAttribute('aria-label',t('Live result views'));
    for(const [value,label]of [['summary','Summary'],['details','Detailed Results']]){const button=node('button',t(label));button.type='button';button.setAttribute('aria-pressed',String(s.view===value));button.onclick=()=>{s.view=value;draw(host,session);};toolbar.append(button);}
@@ -38,7 +38,7 @@
     data.questions.forEach((question,index)=>{const answers=data.students.map(student=>student.answers[index]).filter(answer=>answer&&answer.status!=='pending'&&answer.status!=='unanswered'&&answer.status!=='grading');const average=answers.length?Math.round(answers.reduce((sum,a)=>sum+(Number.isFinite(a.points)&&a.maxPoints>0?a.points/a.maxPoints:Number(a.status==='correct')),0)/answers.length*10000)/100:null;averages.insertCell().textContent=average==null?'—':average+'%';});
     content.append(table);
    }
-   content.scrollLeft=scroll;for(const details of content.querySelectorAll('details[data-student-id]'))details.open=expanded.has(details.dataset.studentId);
+   content.scrollLeft=scroll;for(const details of content.querySelectorAll('details[data-student-id]')){details.open=s.expanded.has(details.dataset.studentId);details.addEventListener('toggle',()=>{if(!details.isConnected)return;if(details.open)s.expanded.add(details.dataset.studentId);else s.expanded.delete(details.dataset.studentId);});}
    if(s.error){const status=node('p',t('Live results could not refresh. Retrying…'),'live-results-status');status.setAttribute('role','status');host.append(status);}
   }
   async function refresh(){
