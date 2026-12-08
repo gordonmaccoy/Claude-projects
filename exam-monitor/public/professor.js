@@ -12,7 +12,7 @@ const socket = io();
 let resultViewVersion=0;
 let trashVersion=0, pendingTrashDelete=null;
 let sessionPreferences=null;let resultSort='newest';
-let auth, account, current, historySession, library = [], folders = [], aiConfigured=false, exportEmailConfigured=false, uploadMaxBytes=5*1024*1024, importMode="import", sessionList = [], editingId = null, tbQuestions = [], popup, recoveringPassword = false;
+let auth, account, current, historySession, library = [], folders = [], aiConfigured=false, exportEmailConfigured=false, uploadMaxBytes=10*1024*1024, importMode="import", sessionList = [], editingId = null, tbQuestions = [], popup, recoveringPassword = false;
 let accountGeneration = 0,creationVersion=0,professorTimerSnapshot=null;
 
 let lastWorkspaceTab = 'launch';

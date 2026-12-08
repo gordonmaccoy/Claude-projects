@@ -16,7 +16,7 @@ test('extracts real PDF and DOCX text; refuses invalid/legacy/oversized document
   assert.match(await extractDocument({originalname:'quiz.docx',buffer:Buffer.from(docx)}),/Capital of Korea/);
   await assert.rejects(extractDocument({originalname:'old.doc',buffer:Buffer.from('old')}),/PDF or DOCX/);
   await assert.rejects(extractDocument({originalname:'bad.pdf',buffer:Buffer.from('not a PDF')}));
-  await assert.rejects(extractDocument({originalname:'huge.pdf',buffer:Buffer.alloc(6*1024*1024)}),/5 MB/);
+  await assert.rejects(extractDocument({originalname:'huge.pdf',buffer:Buffer.alloc(10*1024*1024+1)}),/10 MB/);
 });
 test('AI generation validates source/count and remote structured questions, requires evidence and never sends API key to client',async()=>{
   let request;

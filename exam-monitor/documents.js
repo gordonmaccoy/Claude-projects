@@ -1,10 +1,10 @@
 const {fork}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const GLYPH_WARNING='The PDF contains unreadable characters (�). Compare the affected questions with the original before saving; characters have not been guessed.';
-const MAX_BYTES=5*1024*1024,MAX_TEXT=60000;
+const MAX_BYTES=10*1024*1024,MAX_TEXT=60000;
 async function extractDocument(file) {
   if(!file?.buffer || !file.buffer.length) throw new Error('Choose a PDF or DOCX file.');
-  if(file.buffer.length>MAX_BYTES) throw new Error('The maximum upload size is 5 MB.');
+  if(file.buffer.length>MAX_BYTES) throw new Error('The maximum upload size is 10 MB.');
   const ext=String(file.originalname||'').toLowerCase().split('.').pop();
   if(!['pdf','docx'].includes(ext)) throw new Error('Upload a PDF or DOCX file. Save older Word .doc files as DOCX first.');
   if(ext==='pdf' && file.buffer.subarray(0,5).toString()!=='%PDF-') throw new Error('This is not a valid PDF file.');

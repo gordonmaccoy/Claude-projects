@@ -301,7 +301,7 @@ window.examioKorean = {
   "Or paste text": "또는 텍스트 붙여넣기",
   "or use email": "또는 이메일로 계속하기",
   "Password": "비밀번호",
-  "PDF or Word (.docx), up to 5 MB": "PDF 또는 Word(.docx), 최대 5MB",
+  "PDF or Word (.docx), up to 10 MB": "PDF 또는 Word(.docx), 최대 10MB",
   "Permanently delete account?": "계정을 영구 삭제할까요?",
   "Prepare draft": "초안 만들기",
   "Preview unavailable. Use the action button below.": "미리보기를 표시할 수 없습니다. 아래 버튼을 사용하세요.",
@@ -521,7 +521,7 @@ window.examioKoreanHelp = {
   ],
   "import": [
     "시험 가져오기 및 AI 검토",
-    "텍스트가 포함된 PDF나 Word(.docx) 파일을 최대 5MB까지 업로드할 수 있습니다. 스캔 PDF는 문자 인식이 필요합니다. AI가 정리한 문항과 정답은 저장 전에 검토하세요."
+    "텍스트가 포함된 PDF나 Word(.docx) 파일을 최대 10MB까지 업로드할 수 있습니다. 스캔 PDF는 문자 인식이 필요합니다. AI가 정리한 문항과 정답은 저장 전에 검토하세요."
   ],
   "results": [
     "결과 및 내보내기",
