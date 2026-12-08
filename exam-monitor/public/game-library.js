@@ -7,7 +7,7 @@
  let sessions=[],launching=false,sessionRevision=0;
  const sessionParam=()=>new URLSearchParams(location.search).get('session');
  function editorWindow(open){document.documentElement.classList.toggle('game-editor-open',open);if(window.parent!==window)window.parent.postMessage({type:'examio-game-editor',open},location.origin);}
- function closeEditor(){editorWindow(false);editorVersion++;reviewController?.abort();reviewController=null;$('game-form').inert=false;$('save-game').disabled=false;$('cancel-edit').disabled=false;draft=null;$('editor').hidden=true;$('library').hidden=false;$('editor-error').textContent='';}
+ function closeEditor(){slideEditor.stopPlayback();editorWindow(false);editorVersion++;reviewController?.abort();reviewController=null;$('game-form').inert=false;$('save-game').disabled=false;$('cancel-edit').disabled=false;draft=null;$('editor').hidden=true;$('library').hidden=false;$('editor-error').textContent='';}
  function edit(game){editorVersion++;reviewController?.abort();$('review-game-ai').disabled=!api?.config?.aiConfigured;$('review-game-ai').title=api?.config?.aiConfigured?'':'AI checking is not configured.';$('draft-review').hidden=true;$('draft-review').textContent='';slideEditor.reset();draft=game?structuredClone(game):{title:'',folderId:null,questions:[newQuestion()]};if(!draft.questions.length)draft.questions.push(newQuestion());$('title').value=draft.title;renderFolderOptions();$('editor-heading').textContent=draft.id?'Edit game':'Create a game';$('library').hidden=true;$('editor').hidden=false;editorWindow(true);renderQuestions();$('title').focus();}
  function renderFolderOptions(){
   const select=$('game-folder');select.replaceChildren();const uncategorized=el('option','Uncategorized Games');uncategorized.value='';select.append(uncategorized);
@@ -28,7 +28,7 @@
   }
  }
  function label(text,input){const l=el('label',text);l.append(input);return l;}
- const slideEditor=GameSlideEditor.mount({getDraft:()=>draft,newQuestion,status});
+ const slideEditor=GameSlideEditor.mount({getDraft:()=>draft,newQuestion,status,uploadMedia:file=>{const form=new FormData();form.append('file',file);return api('/game-media','POST',form);}});
  function renderQuestions(){slideEditor.render();}
  $('preview-game').onclick=()=>slideEditor.preview();
  // A disclosure of ordinary buttons: native Tab/Enter/Space behavior, not an ARIA menu.
@@ -164,7 +164,7 @@
  $('game-form').onsubmit=async event=>{
   event.preventDefault();
   if(!draft||$('save-game').disabled)return;
-  if(slideEditor.isLoading()){$('editor-error').textContent='Please wait for the image to finish loading, then save again.';return;}
+  if(slideEditor.isLoading()){$('editor-error').textContent='Please wait for the media to finish loading, then save again.';return;}
   const version=editorVersion;
   const formDraft={...structuredClone(draft),title:$('title').value.trim(),folderId:$('game-folder').value||null};
   delete formDraft.largeClass; // Historical library settings no longer control a launched room.
@@ -219,7 +219,7 @@
  };
  $('review-game-ai').onclick=async()=>{
   if(!draft||$('save-game').disabled||!api.config?.aiConfigured)return;
-  if(slideEditor.isLoading()){$('editor-error').textContent='Please wait for the image to finish loading before checking answers.';return;}
+  if(slideEditor.isLoading()){$('editor-error').textContent='Please wait for the media to finish loading before checking answers.';return;}
   if(!confirm('Send this content to OpenAI to prepare questions and answers. API usage charges apply.'))return;
   const version=editorVersion;const snapshot=JSON.stringify(draft.questions);const title=$('title').value.trim()||'Untitled game';
   reviewController?.abort();reviewController=new AbortController();$('review-game-ai').disabled=true;$('save-game').disabled=true;$('editor-error').textContent='';

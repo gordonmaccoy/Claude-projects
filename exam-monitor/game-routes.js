@@ -4,6 +4,7 @@ const game=require('./game');
 function createGameController({store,origin}){
  const api=express.Router(),publicApi=express.Router();
  const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(e=>[400,403,404,409,410,429].includes(e.status)?res.status(e.status).json({error:e.message}):next(e));
+ require('./game-media').mountGameMedia(api,publicApi,store);
  const queues=new Map(),heartbeats=new Map();
  const enqueue=(id,fn)=>{const previous=queues.get(id)||Promise.resolve();const task=previous.catch(()=>{}).then(fn);queues.set(id,task);task.finally(()=>{if(queues.get(id)===task)queues.delete(id);}).catch(()=>{});return task;};
  const sessionWrap=fn=>wrap((req,res)=>{req.gameReceivedAt=Date.now();return enqueue(req.params.id,()=>fn(req,res));});

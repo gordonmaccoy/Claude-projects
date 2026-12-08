@@ -61,3 +61,8 @@ test('host holds totals through nonfinal reveal, then publishes prior and curren
  ]);
  assert.equal(g.playerView(s,b.playerId,45900).previousScore,0);assert.equal(g.playerView(s,b.playerId,45900).previousRank,2);
 });
+
+test('uploaded media follows scores and waits for teacher before next question',()=>{
+ const q=quiz();q.questions[1].media={type:'audio',url:'/game-api/media/'+'a'.repeat(64),name:'Lesson.wav'};const s=g.newSession('owner',q,0);g.join(s,{nickname:'Alex',resumeToken:token},0);
+ g.advance(s,0);g.sweep(s,30000);g.sweep(s,34000);assert.equal(s.phase,'reveal');g.advance(s,34000);assert.equal(s.phase,'leaderboard');g.advance(s,37000);g.sweep(s,40000);assert.equal(s.phase,'media');assert.equal(s.questionIndex,1);assert.equal(s.startsAt,null);g.sweep(s,600000);assert.equal(s.phase,'media');assert.equal(g.publicView(s,600000).media.url,q.questions[1].media.url);g.advance(s,600001);assert.equal(s.phase,'countdown');assert.equal(s.startsAt,605001);
+});

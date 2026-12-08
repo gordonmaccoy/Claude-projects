@@ -14,6 +14,7 @@ function validateMedia(media){
  if(media==null)return null;
  if(!media||typeof media!=='object'||!['image','audio','video','youtube'].includes(media.type)||typeof media.url!=='string')fail('Choose a supported media type and URL.');
  const {type}=media,url=media.url.trim();
+ if(type!=='youtube'&&/^\/game-api\/media\/[a-f0-9]{64}$/.test(url))return {type,url,name:String(media.name||'Uploaded file').slice(0,150)};
  if(type==='image'&&url.startsWith('data:')){if(url.length>180000||!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url))fail('Invalid media image.');return {type,url};}
  let parsed;try{parsed=new URL(url);}catch{fail('Enter a valid HTTPS media URL.');}
  if(url.length>2048||parsed.protocol!=='https:'||parsed.username||parsed.password)fail('Media requires an HTTPS URL without credentials.');

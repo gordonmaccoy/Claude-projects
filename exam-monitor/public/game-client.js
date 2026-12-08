@@ -16,7 +16,7 @@
     const key='examio-game:'+id;let record;try{record=JSON.parse(storage.getItem(key));}catch{}
     if(!record||typeof record.resumeToken!=='string'||record.resumeToken.length<32){record={resumeToken:generate()};storage.setItem(key,JSON.stringify(record));}return record;
   }
-  function mediaSource(media){if(!media||!['image','audio','video','youtube'].includes(media.type))return null;if(media.type==='image'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(media.url))return media.url;try{const u=new URL(media.url);if(u.protocol!=='https:'||u.username||u.password)return null;if(media.type==='youtube'){if(!['youtube.com','www.youtube.com'].includes(u.hostname)||u.pathname!=='/watch')return null;const id=u.searchParams.get('v');return /^[A-Za-z0-9_-]{11}$/.test(id||'')?'https://www.youtube-nocookie.com/embed/'+id:null;}return u.href;}catch{return null;}}
+  function mediaSource(media){if(!media||!['image','audio','video','youtube'].includes(media.type))return null;if(media.type!=='youtube'&&/^\/game-api\/media\/[a-f0-9]{64}$/.test(media.url))return media.url;if(media.type==='image'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(media.url))return media.url;try{const u=new URL(media.url);if(u.protocol!=='https:'||u.username||u.password)return null;if(media.type==='youtube'){if(!['youtube.com','www.youtube.com'].includes(u.hostname)||u.pathname!=='/watch')return null;const id=u.searchParams.get('v');return /^[A-Za-z0-9_-]{11}$/.test(id||'')?'https://www.youtube-nocookie.com/embed/'+id:null;}return u.href;}catch{return null;}}
   function forgetExpiredSession(storage,id,status){if(!id||![404,410].includes(status))return false;storage.removeItem('examio-game:'+id);return true;}
   function requestInit(body,headers={},method=body===undefined?'GET':'POST',{signal}={}){
     const multipart=typeof root.FormData==='function'&&body instanceof root.FormData;
@@ -225,9 +225,10 @@
     const type=view.media.type,node=el(type==='youtube'?'iframe':type==='image'?'img':type);
     node.src=source;node.className='game-media';
     if(type==='image')node.alt='Review material before the question';
-    if(['audio','video'].includes(type)){node.controls=true;node.preload='metadata';}
+    if(['audio','video'].includes(type)){node.controls=true;node.preload='metadata';node.playsInline=true;}
     if(type==='youtube'){node.title='YouTube review video';node.allow='encrypted-media; fullscreen; picture-in-picture';node.referrerPolicy='strict-origin-when-cross-origin';node.allowFullscreen=true;}
     stage.append(node);
+    if(['audio','video'].includes(type)){const replay=el('button','Replay');replay.type='button';replay.onclick=()=>{node.currentTime=0;node.play().catch(()=>{});};stage.append(replay);}
   }
   function lobby(stage,view,isPlayer) {
     if(isPlayer){
