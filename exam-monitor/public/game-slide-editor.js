@@ -7,6 +7,7 @@
  }
  function mediaError(media){
   if(!['image','audio','video','youtube'].includes(media.type)||typeof media.url!=='string')return 'Choose a supported media type and URL.';
+  try{const trim=(typeof module!=='undefined'&&module.exports?require('./game-media-trim'):GameMediaTrim).validate(media.trim);if(trim&&!['audio','video'].includes(media.type))return 'Trim is only available for audio and video.';}catch(error){return error.message;}
   const value=media.url.trim();
   if(media.type!=='youtube'&&/^\/game-api\/media\/[a-f0-9]{64}$/.test(value))return '';
   if(media.type==='image'&&value.startsWith('data:'))return value.length<=180000&&/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)?'':'Invalid embedded media image.';
@@ -69,13 +70,48 @@
   }
   function move(from,to){const list=questions();if(to<0||to>=list.length||from===to)return;const [q]=list.splice(from,1);list.splice(to,0,q);selected=to;render();}
   function select(index){mediaEditing=false;selectedBox='prompt';selected=Math.max(0,Math.min(index,questions().length-1));render();$('slide-properties').scrollTop=0;}
+  function addTrimControls(q,player,props){
+   const section=make('section',undefined,'media-trim-controls');section.append(make('h3','Trim'));
+   const timeline=make('div',undefined,'media-trim-timeline'),startHandle=make('input'),endHandle=make('input');
+   for(const [input,name]of [[startHandle,'Trim start handle'],[endHandle,'Trim end handle']]){input.type='range';input.min=0;input.max=1;input.step=0.01;input.disabled=true;input.setAttribute('aria-label',name);timeline.append(input);}section.append(timeline);
+   const fields=make('div',undefined,'media-trim-fields'),startField=make('input'),endField=make('input');
+   for(const input of [startField,endField]){input.type='text';input.inputMode='text';input.placeholder='0:00';input.disabled=true;}
+   fields.append(label('Start time',startField),label('End time',endField));section.append(fields);
+   const message=make('small','Loading duration…');message.setAttribute('role','status');section.append(message);
+   let duration=0;
+   function sync(){
+    const range=GameMediaTrim.bounds(q.media.trim,duration);startHandle.value=range.start;endHandle.value=range.end;startField.value=GameMediaTrim.formatTime(range.start);endField.value=GameMediaTrim.formatTime(range.end);
+    timeline.style.setProperty('--trim-start',(range.start/duration*100)+'%');timeline.style.setProperty('--trim-end',(range.end/duration*100)+'%');
+    startHandle.setAttribute('aria-valuetext',startField.value);endHandle.setAttribute('aria-valuetext',endField.value);
+    message.textContent='Clip length '+GameMediaTrim.formatTime(range.end-range.start)+' · Original '+GameMediaTrim.formatTime(duration);
+    for(const input of [startField,endField]){input.setCustomValidity('');input.removeAttribute('aria-invalid');}preview.disabled=false;
+   }
+   function validFields(){
+    const start=GameMediaTrim.parseTime(startField.value),end=GameMediaTrim.parseTime(endField.value);
+    const valid=start!==null&&end!==null&&start>=0&&end>start&&end<=duration;
+    for(const input of [startField,endField]){input.setCustomValidity(valid?'':'Enter a start before the end, within the recording.');input.setAttribute('aria-invalid',String(!valid));}
+    preview.disabled=!valid;if(!valid)message.textContent='Use times such as 0:05 or 1:20.5, within the recording.';return valid?{start,end}:null;
+   }
+   function apply(start,end,group=null){q.media.trim={start,end};player.trimController.update(q.media.trim);sync();checkpoint(group);}
+   startHandle.oninput=()=>{const end=Number(endHandle.value);apply(Math.min(Number(startHandle.value),end-Math.min(0.01,duration)),end,startHandle);};
+   endHandle.oninput=()=>{const start=Number(startHandle.value);apply(start,Math.max(Number(endHandle.value),start+Math.min(0.01,duration)),endHandle);};
+   for(const field of [startField,endField]){field.oninput=validFields;field.onchange=()=>{const values=validFields();if(values)apply(values.start,values.end);};field.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();field.blur();}};}
+   const preview=btn('Preview clip',()=>{const values=validFields();if(values){apply(values.start,values.end);player.trimController.replay();}}),reset=btn('Reset trim',()=>{delete q.media.trim;player.trimController.update();sync();checkpoint();});preview.disabled=true;reset.disabled=true;section.append(preview,reset);
+   function ready(){
+    duration=Math.floor(player.duration*1000)/1000;if(!Number.isFinite(duration)||duration<=0){message.textContent='Trimming is available when the recording duration loads.';return;}
+    for(const input of [startHandle,endHandle,startField,endField])input.disabled=false;
+    startHandle.max=endHandle.max=duration;reset.disabled=false;sync();
+   }
+   player.addEventListener('error',()=>{message.textContent='Unable to load this recording. Try replacing the file.';preview.disabled=true;});player.addEventListener('loadedmetadata',ready);player.addEventListener('durationchange',ready);if(player.readyState>=1)ready();props.append(section);
+  }
   function renderMedia(q,card,props){
    card.className='slide-canvas-wrap media-slide-editor';card.append(make('h2','Media before question '+(selected+1)));
    card.append(make('p','Shown after the previous scores, before this question. Start the question when the class is ready.'));
    const source=q.media&&GameClient.mediaSource(q.media);
-   if(source){const player=make(q.media.type==='youtube'?'iframe':q.media.type==='image'?'img':q.media.type);player.src=source;player.className='game-media';if(q.media.type==='image')player.alt='Media slide preview';if(['audio','video'].includes(q.media.type)){player.controls=true;player.preload='metadata';player.playsInline=true;}card.append(player);if(['audio','video'].includes(q.media.type))card.append(btn('Replay',()=>{player.currentTime=0;player.play().catch(()=>{});}));}
+   if(source){const player=make(q.media.type==='youtube'?'iframe':q.media.type==='image'?'img':q.media.type);player.src=source;player.className='game-media';if(q.media.type==='image')player.alt='Media slide preview';if(['audio','video'].includes(q.media.type)){player.controls=true;player.preload='metadata';player.playsInline=true;GameMediaTrim.bind(player,q.media.trim);}card.append(player);if(['audio','video'].includes(q.media.type))card.append(btn('Replay',()=>{player.trimController.replay();}));}
    else card.append(make('p','Upload an image, audio recording, or video.','media-empty'));
    props.append(make('h2','Media slide'));
+   if(q.media&&['audio','video'].includes(q.media.type))addTrimControls(q,card.querySelector('audio,video'),props);
    const input=make('input');input.type='file';input.accept='.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.mp4,.webm';input.setAttribute('aria-label','Upload media file');input.disabled=pendingImages.has(q);
    const progress=make('p',pendingImages.has(q)?'Uploading…':'Files up to 25 MB. PNG, JPEG, WebP, MP3, WAV, M4A, MP4 or WebM.');progress.setAttribute('role','status');
    input.onchange=async()=>{const file=input.files?.[0];if(!file)return;if(file.size>25*1024*1024){progress.textContent='Choose a file up to 25 MB.';return;}const draft=getDraft(),request={};pendingImages.set(q,request);input.disabled=true;progress.textContent='Uploading…';try{const media=await uploadMedia(file);if(pendingImages.get(q)!==request||getDraft()!==draft||!questions().includes(q))return;q.media=media;pendingImages.delete(q);render();}catch(error){if(pendingImages.get(q)===request){pendingImages.delete(q);input.disabled=false;progress.textContent=error.message||'Upload failed. Please retry.';}}};
@@ -85,7 +121,7 @@
   }
   function pauseMedia(root){root?.querySelectorAll('audio,video').forEach(media=>media.pause());}
   function stopPlayback(){pauseMedia($('questions'));pauseMedia($('preview-stage'));$('preview-stage').replaceChildren();}
-  $('game-preview').addEventListener('close',()=>{pauseMedia($('preview-stage'));$('preview-stage').replaceChildren();});
+  $('game-preview').addEventListener('close',()=>{if($('game-preview').open)return;pauseMedia($('preview-stage'));$('preview-stage').replaceChildren();});
   function render(){
    pauseMedia($('questions'));
    checkpoint();$('editor-error').textContent='';const list=questions();if(!list.length)return;selected=Math.min(selected,list.length-1);rail();
@@ -148,7 +184,7 @@
    function draw(){
     pauseMedia(stage);stage.replaceChildren();const q=snapshot[index];$('preview-position').textContent='Question '+(index+1)+' of '+snapshot.length+' · '+(q.durationSeconds??20)+' seconds · Preview only';
     const host=make('section',undefined,'preview-host'),phone=make('section',undefined,'preview-participant');host.append(make('h3','Host view'));phone.append(make('h3','Participant view'));
-    if(showMedia){const source=GameClient.mediaSource(q.media);if(source){const media=make(q.media.type==='youtube'?'iframe':q.media.type==='image'?'img':q.media.type);media.src=source;media.className='game-media';media.controls=true;media.preload='metadata';media.playsInline=true;host.append(media);if(['audio','video'].includes(q.media.type))host.append(btn('Replay',()=>{media.currentTime=0;media.play().catch(()=>{});}));}}else host.append(GamePresentation.create({question:q,theme,mode:reveal?'reveal':'question'}));if(reveal&&q.answerExplanation)host.append(make('p',q.answerExplanation));
+    if(showMedia){const source=GameClient.mediaSource(q.media);if(source){const media=make(q.media.type==='youtube'?'iframe':q.media.type==='image'?'img':q.media.type);media.src=source;media.className='game-media';media.controls=true;media.preload='metadata';media.playsInline=true;if(['audio','video'].includes(q.media.type))GameMediaTrim.bind(media,q.media.trim);host.append(media);if(['audio','video'].includes(q.media.type))host.append(btn('Replay',()=>{media.trimController.replay();}));}}else host.append(GamePresentation.create({question:q,theme,mode:reveal?'reveal':'question'}));if(reveal&&q.answerExplanation)host.append(make('p',q.answerExplanation));
     const screen=make('div',undefined,'preview-phone-screen'),controller=make('div',undefined,'preview-controller');screen.append(make('p','Question '+(index+1)),controller);phone.append(screen);
     if(showMedia)controller.append(make('p','Look at the classroom screen'));else GameClient.choices(controller,{question:{slotCount:q.options.length},questionIndex:index,serverNow:0,deadlineAt:Infinity,answered:chosen!==null||reveal,answer:chosen===null?null:{slot:chosen}},async(_,slot)=>{chosen=slot;draw();});
     if(reveal)screen.append(make('p',chosen===null?'Correct answer shown on the host screen.':q.options[chosen].id===q.correctOptionId?'Correct!':'Not quite. Check the host screen.','preview-phone-feedback'));

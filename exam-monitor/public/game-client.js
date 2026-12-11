@@ -225,10 +225,10 @@
     const type=view.media.type,node=el(type==='youtube'?'iframe':type==='image'?'img':type);
     node.src=source;node.className='game-media';
     if(type==='image')node.alt='Review material before the question';
-    if(['audio','video'].includes(type)){node.controls=true;node.preload='metadata';node.playsInline=true;}
+    if(['audio','video'].includes(type)){node.controls=true;node.preload='metadata';node.playsInline=true;GameMediaTrim.bind(node,view.media.trim);}
     if(type==='youtube'){node.title='YouTube review video';node.allow='encrypted-media; fullscreen; picture-in-picture';node.referrerPolicy='strict-origin-when-cross-origin';node.allowFullscreen=true;}
     stage.append(node);
-    if(['audio','video'].includes(type)){const replay=el('button','Replay');replay.type='button';replay.onclick=()=>{node.currentTime=0;node.play().catch(()=>{});};stage.append(replay);}
+    if(['audio','video'].includes(type)){const replay=el('button','Replay');replay.type='button';replay.onclick=()=>{node.trimController.replay();};stage.append(replay);}
   }
   function lobby(stage,view,isPlayer) {
     if(isPlayer){

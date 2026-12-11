@@ -153,3 +153,13 @@ html.game-editor-open #editor{position:fixed;inset:0;z-index:1000;padding:10px 1
 #editor .media-thumb{border-style:dashed}#editor #add-media-slide{width:100%;margin-top:8px}#editor .media-empty{padding:40px 12px}
 
 #editor .media-thumb{grid-template-columns:1fr}#editor .media-thumb .slide-number{grid-column:1/-1}
+
+#editor .media-trim-controls{display:grid;gap:12px;border:1px solid var(--editor-line);border-radius:10px;padding:12px}
+#editor .media-trim-controls h3{margin:0;font-size:15px}#editor .media-trim-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#editor .media-trim-timeline{position:relative;height:32px;--trim-start:0%;--trim-end:100%}
+#editor .media-trim-timeline:before{content:'';position:absolute;left:0;right:0;top:13px;height:6px;border-radius:6px;background:linear-gradient(to right,var(--editor-line) var(--trim-start),#0879f5 var(--trim-start),#0879f5 var(--trim-end),var(--editor-line) var(--trim-end))}
+#editor .media-trim-timeline input[type=range]{position:absolute;inset:0;width:100%;height:32px;margin:0;padding:0;border:0;background:transparent;appearance:none;pointer-events:none}
+#editor .media-trim-timeline input::-webkit-slider-thumb{appearance:none;width:18px;height:26px;border:2px solid #fff;border-radius:6px;background:#0879f5;box-shadow:0 0 0 1px #0879f5;cursor:ew-resize;pointer-events:auto}
+#editor .media-trim-timeline input::-moz-range-thumb{width:16px;height:24px;border:2px solid #fff;border-radius:6px;background:#0879f5;cursor:ew-resize;pointer-events:auto}
+#editor .media-trim-timeline input:focus-visible{outline:2px solid #0879f5;outline-offset:3px}
+#editor .media-trim-fields input[aria-invalid=true]{border-color:#b91c1c}

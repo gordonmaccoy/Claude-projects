@@ -14,12 +14,15 @@ function validateMedia(media){
  if(media==null)return null;
  if(!media||typeof media!=='object'||!['image','audio','video','youtube'].includes(media.type)||typeof media.url!=='string')fail('Choose a supported media type and URL.');
  const {type}=media,url=media.url.trim();
- if(type!=='youtube'&&/^\/game-api\/media\/[a-f0-9]{64}$/.test(url))return {type,url,name:String(media.name||'Uploaded file').slice(0,150)};
+ let trim;try{trim=require('./public/game-media-trim').validate(media.trim);}catch(error){fail(error.message);}
+ if(trim&&!['audio','video'].includes(type))fail('Trim is only available for audio and video.');
+ const timing=trim?{trim}:{};
+ if(type!=='youtube'&&/^\/game-api\/media\/[a-f0-9]{64}$/.test(url))return {type,url,...timing,name:String(media.name||'Uploaded file').slice(0,150)};
  if(type==='image'&&url.startsWith('data:')){if(url.length>180000||!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url))fail('Invalid media image.');return {type,url};}
  let parsed;try{parsed=new URL(url);}catch{fail('Enter a valid HTTPS media URL.');}
  if(url.length>2048||parsed.protocol!=='https:'||parsed.username||parsed.password)fail('Media requires an HTTPS URL without credentials.');
  if(type==='youtube'){let id;if(['youtube.com','www.youtube.com','m.youtube.com'].includes(parsed.hostname)){id=parsed.pathname==='/watch'?parsed.searchParams.get('v'):parsed.pathname.startsWith('/embed/')?parsed.pathname.slice(7):null;}else if(parsed.hostname==='youtu.be')id=parsed.pathname.slice(1);if(!id||!/^[A-Za-z0-9_-]{11}$/.test(id))fail('Enter a valid YouTube video URL.');return {type,url:'https://www.youtube.com/watch?v='+id};}
- return {type,url:parsed.href};
+ return {type,url:parsed.href,...timing};
 }
 function validateGame(input){
  if(input?.largeClass!==undefined&&typeof input.largeClass!=='boolean')fail('Large class must be on or off.');
