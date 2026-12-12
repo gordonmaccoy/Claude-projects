@@ -105,9 +105,11 @@ function createGradebookStore(pool,accounts){
 
     if((book.revision||0)!==input.revision)throw problem('This gradebook changed. Reopen Scores and try again.',409);
     const a=book.assessments?.find(a=>a.sessionId===input.sessionId);if(!a?.manual)throw problem('Select a manually added assessment.',400);
+    if(input.title!==undefined&&(typeof input.title!=='string'||!input.title.trim()||input.title.length>200))throw problem('Enter an assignment name (maximum 200 characters).',400);
     const columns=input.columns;if(!Array.isArray(columns)||!columns.length||columns.length>50||columns.some(c=>!c||typeof c.id!=='string'||!c.id||c.id.length>80||typeof c.name!=='string'||!c.name.trim()||c.name.length>100||!Number.isFinite(c.maximum)||c.maximum<=0||c.maximum>100000||!Array.isArray(c.scores)||c.scores.length>1000)||new Set(columns.map(c=>c.id)).size!==columns.length)throw problem('Enter grading column names and positive maximum points.',400);
     for(const c of columns){const seen=new Set();for(const g of c.scores){if(!g||seen.has(g.studentId)||!book.students.some(st=>st.id===g.studentId)||(g.score!==null&&(!Number.isFinite(g.score)||g.score<0||g.score>c.maximum)))throw problem('Check student scores and maximum points.',400);seen.add(g.studentId);}}
     const total=columns.reduce((n,c)=>n+c.maximum,0);if(total>100000)throw problem('Total maximum points cannot exceed 100,000.',400);
+    if(input.title!==undefined)a.title=input.title.trim();
     a.scoringColumns=columns.map(c=>({id:c.id,name:c.name.trim(),maximum:c.maximum,scores:c.scores.map(g=>({studentId:g.studentId,score:g.score}))}));a.total=total;
     a.grades=book.students.map(st=>{const old=a.grades.find(g=>g.studentId===st.id),score=Math.round(columns.reduce((n,c)=>n+(c.scores.find(g=>g.studentId===st.id)?.score||0),0)*10000)/10000;return {studentId:st.id,total,score:old?.excused?null:score,percentage:old?.excused?null:Math.round(score/total*10000)/100,excused:!!old?.excused,status:old?.excused?'Excused':'Submitted'};});book.revision=(book.revision||0)+1;
    }
