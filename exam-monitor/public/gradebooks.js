@@ -112,13 +112,13 @@ window.createExamioGradebooks=function({api,t=value=>value}){
  }
  function categoryContent(body,wrap,book,category,students){
   const math=window.examioGradebookMath,items=math.categoryAssessments(book,category.id),sections=category.sections||[];
-  body.append(button('Sections setup',()=>sectionSetup(book,category)));
-  if(!sections.length){body.append(button('Add grade column',()=>addAssessment(book,category)));wrap.append(table(students,book.columns||['name','number'],{...book,categoryTitle:category.name+' total',assessments:items}));return;}
+  const setupButton=button('Sections setup',()=>sectionSetup(book,category));setupButton.className='gradebook-header-action';
+  if(!sections.length){const grid=table(students,book.columns||['name','number'],{...book,categoryTitle:category.name+' total',assessments:items});const headers=grid.tHead.rows[0].cells;headers[0].classList.add('gradebook-identity-heading');headers[1].classList.add('gradebook-identity-heading');headers[0].prepend(setupButton);const add=button('Add grade column',()=>addAssessment(book,category));add.className='gradebook-header-action';headers[1].prepend(add);wrap.append(grid);return;}
   const ordered=sections.flatMap(section=>items.filter(a=>a.sectionId===section.id));
   const grid=table(students,book.columns||['name','number'],{...book,categoryTitle:category.name+' total — so far',assessments:ordered});
   grid.classList.add('gradebook-section-grid');grid.dataset.categoryId=category.id;
   const heading=grid.tHead.rows[0],groups=grid.tHead.insertRow(0);groups.className='gradebook-section-groups';
-  const identity=el('th');identity.colSpan=2;groups.append(identity);
+  const identity=el('th');identity.colSpan=2;identity.append(setupButton);groups.append(identity);heading.cells[0].classList.add('gradebook-identity-heading');heading.cells[1].classList.add('gradebook-identity-heading');
   let offset=2;
   for(const section of sections){
    const count=ordered.filter(a=>a.sectionId===section.id).length,group=el('th',null,'gradebook-section-heading');group.colSpan=count+1;group.scope='colgroup';group.dataset.sectionId=section.id;
