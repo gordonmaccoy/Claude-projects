@@ -1,7 +1,7 @@
 // From exam-monitor: node scripts/check-classrooms.cjs [rounds] [rooms]
 // Local PGlite by default. Append --postgres after both numbers for Windows PostgreSQL. Each round synchronizes 20 edits per room every 3 seconds.
 // Timings are p50, p95 and p99 in milliseconds. RSS includes the clients and DB.
-const req=require('module').createRequire(process.cwd()+'/package.json'),{PGlite}=req('@electric-sql/pglite'),{io}=req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new PGlite();
+const req=require('module').createRequire(process.cwd()+'/package.json'),{io}=req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=null;
 let tail=Promise.resolve(),sql=[],wait=[],writes=0;
 let pg;
 async function connect(){if(pg){
@@ -10,7 +10,7 @@ async function connect(){if(pg){
 }let release,prev=tail,t=performance.now();tail=new Promise(r=>release=r);await prev;wait.push(performance.now()-t);return {release,query:async(...a)=>{let t=performance.now();let result=await db.query(...a);sql.push(performance.now()-t);if(a[0].startsWith('UPDATE onscreen_v2_sessions'))writes++;return result}}}
 const pool={connect,query:async(...a)=>{let c=await connect();try{return await c.query(...a)}finally{c.release()}}};
 const stats=a=>[.5,.95,.99].map(q=>+a.sort((a,b)=>a-b)[Math.ceil(q*a.length)-1]?.toFixed(2));
-(async()=>{if(native) pg=await require('./local-test-postgres.cjs')();let store=req('./store').createStore(pool);await store.init();
+(async()=>{if(native) pg=await benchPool();let store=req('./store').createStore(pool);await store.init();
 const app=req('./server').createApp({store,verifyUser:async id=>({id,email:id+"@example.invalid"}),aiConfigured:false});
 await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
 const open=()=>io('http://127.0.0.1:'+app.server.address().port,{transports:['websocket'],forceNew:true,reconnection:false});
@@ -96,3 +96,10 @@ try{
   await app.close();await (pg||db).close();
 }
 })().catch(e=>{console.error(e);process.exitCode=1});
+async function benchPool(){
+  const schema=process.env.BENCH_SCHEMA;
+  if(!/^bench_[a-f0-9]{24}$/.test(schema)||!new URL(process.env.DATABASE_URL).hostname.endsWith('.railway.internal'))throw Error('Invalid target');
+  const pool=new (req('pg').Pool)({connectionString:process.env.DATABASE_URL,options:'-c search_path='+schema,max:10,connectionTimeoutMillis:10000,application_name:'examio-benchmark'});
+  if((await pool.query('SELECT current_schema() AS name')).rows[0].name!==schema)throw Error('Schema mismatch');
+  return {pool,close:()=>pool.end()};
+}
