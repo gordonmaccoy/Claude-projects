@@ -23,7 +23,10 @@ const {chromium}=req("playwright"),{PGlite}=req("@electric-sql/pglite"),exam=req
  await p.goto(url);
  await p.fill("#number-input","001");await p.fill("#name-input","Sample Learner");await p.check("#integrity-agreement");await p.getByRole("button",{name:"Join",exact:true}).click();
  await p.waitForSelector("#waiting-section");await store.mutate(session.id,s=>exam.start(s));await p.reload();await p.waitForSelector(".tq-option");
+ await p.evaluate(()=>{window.draftEchoes=0;socket.on('student:update',v=>{if(v.phase==='running'&&v.draftRevision>0)window.draftEchoes++})});
  await p.locator(".tq-option").first().click();await p.waitForTimeout(900);
+ await p.waitForSelector('#answer-save-state[data-state=saved]');
+ assert.equal(await p.evaluate(()=>window.draftEchoes),0);
  assert.equal(await p.isVisible('#clear-attempt'),false);
  const answer=async()=> (await store.getSession(session.id)).students[0].draft.q;
  log("initial saved",await answer());

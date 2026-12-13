@@ -94,15 +94,24 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     return view;
   }
   const sent = new Map();
+  const draftAckRooms = new Set();
   const studentWireView=(s,st)=>({...exam.studentView(s,st),serverNow:Date.now()});
   function changed(room, event, view,stampClock=false) {
     if (!io.of('/').adapter.rooms.has(room)) return;
-    const value = JSON.stringify(view.phase==='running' ? {...view, remainingMs:undefined} : view);
+    // The revisioned client already has its own edits and receives a commit
+    // acknowledgement. Only suppress draft-only echoes, never the actual view
+    // on join, conflict, phase, deadline, feedback, security or result changes.
+    const comparison = view.phase==='running' ? {...view, remainingMs:undefined} : view;
+    if (view.phase==='running' && draftAckRooms.has(room)) {
+      delete comparison.draft;
+      delete comparison.draftRevision;
+    }
+    const value = JSON.stringify(comparison);
     if (sent.get(room) !== value) { sent.set(room, value); io.to(room).emit(event,stampClock?{...view,serverNow:Date.now()}:view); }
   }
   const delivered = new WeakSet();
   const targets = new WeakMap();
-  io.of('/').adapter.on('delete-room', room => sent.delete(room));
+  io.of('/').adapter.on('delete-room', room => {sent.delete(room);draftAckRooms.delete(room)});
   async function broadcast(s) {
     if (delivered.has(s)) return;
     delivered.add(s);
@@ -399,6 +408,8 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       // Only the connection holding the current attempt receives private updates.
       socket.to(room).socketsLeave(room);
       socket.join(room);
+      if (input.revisioned===true && input.draftAckOnly===true) draftAckRooms.add(room);
+      else draftAckRooms.delete(room);
       await broadcast(session);
       return { ...result, view: studentWireView(session, exam.student(session, result.studentId)) };
     });
@@ -416,7 +427,13 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         // need their private views rebuilt for this committed batch.
         if (exam.sweep(s,now)) targets.set(s,null);
         if (!targets.has(s)) targets.set(s,new Set());
-        targets.get(s)?.add(identity.studentId);
+        // An ordinary compact save changes draft/progress only. No need to
+        // rebuild the question list for a client already waiting for its ack.
+        // A sweep or any other operation in this batch still takes priority.
+        const privateRoom='student:'+s.id+':'+identity.studentId;
+        const ackOnly=compact && write?.draft && s.phase==='running' &&
+          draftAckRooms.has(privateRoom) && sent.has(privateRoom);
+        if(!ackOnly)targets.get(s)?.add(identity.studentId);
         if(s.phase==='ended')return {closed:!allowLocked};
         if(exam.student(s,identity.studentId).submission?.professorFinalized)return {blocked:true};
         if(!allowLocked && exam.isFailed(exam.student(s,identity.studentId))) return {blocked:true};

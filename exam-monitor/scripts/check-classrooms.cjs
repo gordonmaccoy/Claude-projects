@@ -1,6 +1,7 @@
 // From exam-monitor: node scripts/check-classrooms.cjs [rounds] [rooms]
 // Local PGlite by default. Append --postgres after both numbers for Windows PostgreSQL. Each round synchronizes 20 edits per room every 3 seconds.
-// Timings are p50, p95 and p99 in milliseconds. RSS includes clients, excludes native PostgreSQL.
+// Timings are p50, p95 and p99 in milliseconds. RSS excludes native PostgreSQL.
+// --postgres --split reports server-only RSS. --full-echo simulates older clients.
 const req=require('module').createRequire(process.cwd()+'/package.json'),{PGlite}=req('@electric-sql/pglite'),{io}=req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new PGlite();
 let tail=Promise.resolve(),sql=[],wait=[],writes=0;
 let pg;
@@ -10,13 +11,70 @@ async function connect(){if(pg){
 }let release,prev=tail,t=performance.now();tail=new Promise(r=>release=r);await prev;wait.push(performance.now()-t);return {release,query:async(...a)=>{let t=performance.now();let result=await db.query(...a);sql.push(performance.now()-t);if(a[0].startsWith('UPDATE onscreen_v2_sessions'))writes++;return result}}}
 const pool={connect,query:async(...a)=>{let c=await connect();try{return await c.query(...a)}finally{c.release()}}};
 const stats=a=>[.5,.95,.99].map(q=>+a.sort((a,b)=>a-b)[Math.ceil(q*a.length)-1]?.toFixed(2));
-(async()=>{if(native) pg=await require('./local-test-postgres.cjs')();let store=req('./store').createStore(pool);await store.init();
+async function startFixture(){
+if(native) pg=await require('./local-test-postgres.cjs')();
+const store=req('./store').createStore(pool);await store.init();
 const app=req('./server').createApp({store,verifyUser:async id=>({id,email:id+"@example.invalid"}),aiConfigured:false});
 await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
+const delay=require('node:perf_hooks').monitorEventLoopDelay({resolution:10});
+delay.enable();
+return {
+  port:app.server.address().port,
+  createSession:s=>store.createSession(s),
+  getSession:id=>store.getSession(id),
+  reset(){sql=[];wait=[];writes=0;delay.reset()},
+  metrics(){return {sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576),loopMaxMs:Math.round(delay.max/1e6)}},
+  async close(){delay.disable();await app.close();await (pg||db).close()}
+};
+}
+// --split isolates client work from the server event loop. Both processes
+// stay on this machine and use only the test fixture's disposable database.
+async function splitFixture(){
+ const child=require('node:child_process').fork(__filename,['--fixture','--postgres'],{windowsHide:true});
+ const pending=new Map();
+ let seq=0,exited=false;
+ child.on('message',({id,value,error})=>{
+   const call=pending.get(id);
+   if(!call)return;
+   pending.delete(id);
+   if(error)call.reject(Error(error));else call.resolve(value);
+ });
+ function stop(){
+   exited=true;
+   for(const call of pending.values())call.reject(Error('Local fixture stopped'));
+   pending.clear();
+ }
+ child.on('error',stop);child.on('exit',stop);
+ const rpc=(method,arg)=>new Promise((resolve,reject)=>{
+   if(exited)return reject(Error('Local fixture unavailable'));
+   const id=++seq;
+   pending.set(id,{resolve,reject});child.send({id,method,arg});
+ });
+ return {port:await rpc('port'),createSession:s=>rpc('createSession',s),getSession:id=>rpc('getSession',id),
+   reset:()=>rpc('reset'),metrics:()=>rpc('metrics'),close:()=>rpc('close')};
+}
+(async()=>{
+if(process.argv.includes('--fixture')&&process.send){
+ const ready=startFixture();
+ let closed=false;
+ process.on('disconnect',async()=>{if(!closed)await (await ready).close()});
+ process.on('message',async({id,method,arg})=>{
+   try{
+     const fixture=await ready;
+     if(!Object.hasOwn(fixture,method))throw Error('Unknown operation');
+     const value=method==='port'?fixture.port:await fixture[method](arg);
+     if(method==='close')closed=true;
+     process.send({id,value},()=>{if(closed)process.disconnect()});
+   }catch(error){process.send({id,error:error.message},()=>process.disconnect())}
+ });
+ return;
+}
+const split=native&&process.argv.includes('--split');
+const store=await (split?splitFixture():startFixture());
 const failures=new WeakMap();
 let connectErrors=0;
 const open=(retry=false)=>{
-  const socket=io('http://127.0.0.1:'+app.server.address().port,{transports:['websocket'],forceNew:true,reconnection:retry,reconnectionAttempts:3});
+  const socket=io('http://127.0.0.1:'+store.port,{transports:['websocket'],forceNew:true,reconnection:retry,reconnectionAttempts:3});
   socket.on('connect_error',error=>{connectErrors++;failures.set(socket,error.description?.code||error.message)});
   socket.on('disconnect',reason=>failures.set(socket,reason));
   return socket;
@@ -35,14 +93,15 @@ const send=(socket,event,data)=>socket.timeout(10000).emitWithAck(event,data).th
   assert.ok(r.ok,event+' '+r.error);return r;
 });
 async function phase(name,event,body,group=clients){
-  const times=[],start=performance.now();sql=[];wait=[];writes=0;
+  await store.reset();
+  const times=[],start=performance.now();
   const results=await Promise.all(group.map(async(c,i)=>{
     const t=performance.now(),r=await send(c,'student:'+event,body(i)).catch(error=>{
       throw new Error(JSON.stringify({name,index:i,connected:c.connected,reason:failures.get(c),acked:times.length,total:group.length,message:error.message}));
     });
     times.push(performance.now()-t);return r;
   }));
-  console.log(JSON.stringify({name,count:group.length,ms:stats(times),wall:Math.round(performance.now()-start),sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576)}));
+  console.log(JSON.stringify({name,count:group.length,ms:stats(times),wall:Math.round(performance.now()-start),split,...await store.metrics()}));
   return results;
 }
 const displays=[], displayUpdates=Array(rooms).fill(0);
@@ -79,9 +138,35 @@ try{
     clients.push(...wave);
     await Promise.all(wave.map(c=>new Promise((resolve,reject)=>c.once('connect',resolve).once('connect_error',reject))));
   }
-  const identity=i=>({sessionId:ids[room(i)],revisioned:true});
+  const identity=i=>({sessionId:ids[room(i)],revisioned:true,draftAckOnly:!process.argv.includes('--full-echo')});
   const joins=await phase('join','join',i=>({...identity(i),name:'Learner '+i,number:String(i+1)}));
-  await Promise.all(ids.map(id=>store.mutate(id,s=>exam.start(s))));
+  // Exercise the teacher endpoint and wait for delivery before measuring drafts.
+  // Direct store mutations skipped the start broadcast and attached question
+  // delivery to the first autosave instead.
+  const startedAt=performance.now(), startTimes=[];
+  const launches=clients.map(c=>new Promise(resolve=>{
+    function ready(view){
+      if(view.phase!=='running'||!view.test)return;
+      c.off('student:update',ready);
+      startTimes.push(performance.now()-startedAt);
+      resolve();
+    }
+    c.on('student:update',ready);
+  }));
+  await Promise.all(ids.map(async(id,n)=>{
+    const response=await fetch('http://127.0.0.1:'+store.port+'/api/sessions/'+id+'/start',{
+      method:'POST',headers:{Authorization:'Bearer synthetic-'+n,'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(15000)
+    });
+    assert.equal(response.status,200,'teacher start failed');
+    await response.arrayBuffer();
+  }));
+  let timeout;
+  try{
+    await Promise.race([Promise.all(launches),new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(Error('Missing student start updates')),15000);
+    })]);
+  }finally{clearTimeout(timeout)}
+  console.log(JSON.stringify({name:'start',count:startTimes.length,ms:stats(startTimes)}));
   const answers=clients.map(()=>({}));
   for(let k=0;k<rounds;k++){
     const start=performance.now();
@@ -132,6 +217,6 @@ try{
   console.log('verified',receipts.size,'receipts across',rooms,'rooms, minimum teacher updates',Math.min(...updates));
 }finally{
   for(const socket of [...teachers,...displays,...clients])socket.disconnect();
-  await app.close();await (pg||db).close();
+  await store.close();
 }
 })().catch(e=>{console.error(e);process.exitCode=1});
