@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const run=require('node:util').promisify(execFile);
 const log=x=>console.log('EXAMTRIAL '+JSON.stringify(x));
 const memory=key=>Number(fs.readFileSync('/sys/fs/cgroup/memory.'+key,'utf8').trim());
-module.exports=async pool=>{
+module.exports=async (pool,io)=>{
  const e=process.env;
  require('../development-database').developmentDatabase(e);
  const limit=memory('max');
@@ -15,8 +15,13 @@ module.exports=async pool=>{
   for(const rooms of [1,5,15,25,50,75,100,150,150,150,150,150]){
    const before=memory('current');
    if(limit-before<(380+rooms*9)*1048576){log({rooms,stop:'memory',before});break}
-   const busy=async()=> (await client.query("SELECT EXISTS(SELECT 1 FROM public.onscreen_v2_sessions WHERE data->>'phase'='running' AND data->>'deletedAt' IS NULL) as busy")).rows[0].busy;
-   if(await busy()){log({stop:'active exam'});break}
+   const state=(await client.query(`SELECT count(*) AS running,
+    count(*) FILTER (WHERE coalesce((data->>'startedAt')::bigint,$1::bigint)>=$1::bigint
+      OR (data->>'deadlineAt')::bigint >= $2::bigint) AS recent
+    FROM public.onscreen_v2_sessions WHERE data->>'phase'='running' AND data->>'deletedAt' IS NULL`,
+    [Date.now()-86400000,Date.now()])).rows[0];
+   log({...state,connected:io.engine.clientsCount});
+   if(Number(state.recent)||io.engine.clientsCount){log({stop:'active exam'});break}
    const schema='verification_'+require('node:crypto').randomBytes(12).toString('hex');
    await client.query('CREATE SCHEMA '+schema);
    let watchdog;
@@ -25,7 +30,7 @@ module.exports=async pool=>{
     let peak=before;
     watchdog=setInterval(()=>{
      peak=Math.max(peak,memory('current'));
-     if(peak>limit*.83)controller.abort();
+     if(peak>limit*.83||io.engine.clientsCount)controller.abort();
     },500);
     const env={EXAMIO_FIXTURE_SCHEMA:schema,EXAMIO_DEV_DATABASE_URL:e.EXAMIO_DEV_DATABASE_URL,DATABASE_URL:e.DATABASE_URL,SUPABASE_URL:e.SUPABASE_URL,PATH:e.PATH};
     log({rooms,state:'starting'});

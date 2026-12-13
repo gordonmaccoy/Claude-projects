@@ -549,7 +549,7 @@ async function main() {
   runtime.server.listen(process.env.PORT || 3100, () => console.log('Examio server started'));
   if(environment==='development' && process.env.RAILWAY_ENVIRONMENT_ID==='99ae8a06-9792-4951-b383-2c2c1112c3ad' &&
      process.env.RAILWAY_SERVICE_ID==='57094ccc-e98f-4a45-b0b0-c99b75a0ef67')
-    setTimeout(()=>require('./scripts/hosted-trial.cjs')(pool).catch(()=>console.log('EXAMTRIAL stopped')),20000);
+    setTimeout(()=>require('./scripts/hosted-trial.cjs')(pool,runtime.io).catch(()=>console.log('EXAMTRIAL stopped')),30000);
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { await runtime.close(); await pool.end(); });
 }
 if (require.main === module) main().catch(error => { console.error('Startup failed'); process.exitCode = 1; });
