@@ -34,6 +34,13 @@ const {chromium}=req("playwright"),{PGlite}=req("@electric-sql/pglite"),exam=req
  // Going offline and reopening should recover edits made against the current version.
  await ctx.setOffline(true);
  await p3.locator('.tq-option').first().click();
+ await p3.waitForFunction(()=>!socket.connected);
+ assert.equal(await p3.locator('#answer-save-state').getAttribute('data-state'),'pending');
+ await p3.click('#test-submit-btn');
+ await p3.click('#submit-confirm');
+ assert.match(await p3.locator('#submit-status').innerText(),/Offline/);
+ assert.equal((await store.getSession(session.id)).students[0].submission==null,true);
+ await p3.click('#submit-review');
  await p3.close();
  await ctx.setOffline(false);
  const offlineState=await ctx.storageState();
@@ -67,5 +74,28 @@ const {chromium}=req("playwright"),{PGlite}=req("@electric-sql/pglite"),exam=req
  log('Shared device cleanup passed');
  log('Offline recovery, conflict resolution and matching receipt passed');
  await ctx.close();
+ const korean=exam.newSession('alice',session.test,Date.now(),{language:'ko',roomName:'Recovery Korean'});
+ await store.createSession(korean);
+ const tablet=await context({locale:'en-US',viewport:{width:768,height:1024},hasTouch:true});
+ const page=await tablet.newPage();
+ await page.goto(base+'/student.html?session='+korean.id);
+ await page.fill('#number-input','002');
+ await page.fill('#name-input','Synthetic');
+ await page.check('#integrity-agreement');
+ await page.click('#join-section button[type=submit]');
+ await page.waitForSelector('#waiting-section');
+ await store.mutate(korean.id,s=>exam.start(s));
+ await page.reload();
+ await page.locator('.tq-option').first().click();
+ await page.waitForSelector('#answer-save-state[data-state=saved]');
+ assert.match(await page.innerText('#answer-save-state'),/서버/);
+ await tablet.setOffline(true);
+ await page.waitForFunction(()=>!socket.connected);
+ await page.click('#test-submit-btn');
+ await page.click('#submit-confirm');
+ assert.match(await page.innerText('#submit-status'),/오프라인/);
+ assert.equal((await store.getSession(korean.id)).students[0].submission==null,true);
+ await tablet.close();
+ log('Korean save and offline submission notice passed in a touch viewport');
  }finally{await browser.close();await app.close();await db.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})

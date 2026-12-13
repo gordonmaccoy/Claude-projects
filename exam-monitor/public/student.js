@@ -23,6 +23,10 @@ function message(text,state='error'){
   const el=$('student-notice');
   el.dataset.state=state;
   el.textContent=t(text || '');
+  const nearSubmit=$('answer-save-state');
+  nearSubmit.hidden=!text;
+  nearSubmit.textContent=el.textContent;
+  nearSubmit.dataset.state=state;
 }
 const emit=(event,data)=>new Promise(resolve=>socket.timeout(10000).emit(event,data,(err,res)=>resolve(err?{ok:false,timedOut:true,error:t('The connection timed out. Please try again.')}:res)));
 function showJoinError(text) { els.joinError.hidden=false; els.joinError.textContent=t(text); }
@@ -100,6 +104,7 @@ async function join(input) {
     if(res.timedOut&&input.resumeToken&&socket.connected) reconnectTimer=setTimeout(()=>join({resumeToken:input.resumeToken}),1500);
   } else showJoinError(res.error); return; }
   clearTimeout(reconnectTimer);connectionNotice.textContent='';setConnected(true);
+  if(!submitting)$('submit-status').textContent='';
   joined=true; memoryToken=res.resumeToken; try{localStorage.setItem(resumeKey,res.resumeToken);}catch{ message(t('Resume is available while this page stays open. This browser cannot save the resume link across reloads.')); }
   els.joinError.hidden=true; els.meName.textContent=res.view.name;
   attempt=res.studentId; renderedTest=false;
@@ -134,6 +139,7 @@ socket.on('disconnect',()=> {
   setConnected(false);
   clearTimeout(reconnectTimer);
   if(!joined || currentView?.result || currentView?.terminal)return;
+  if($('submit-dialog').open&&!submitting)$('submit-status').textContent=t('Offline. Reconnect before submitting.');
   reconnectTimer=setTimeout(()=>{if(!socket.connected)connectionNotice.textContent=t('Reconnecting… Keep this page open.');},1500);
 });
 function setConnected(ok) { for (const el of [els.connDot,els.testConnDot]) { el.classList.toggle('offline',!ok); el.title=ok?t('Connected'):t('Disconnected'); } }
@@ -317,18 +323,26 @@ async function uploadDraft() {
     else remember();
   }
   if(res.closed && res.view) showView(res.view);
-  if(!res.ok && version===updateVersion) message(res.timedOut && localSaved?t('Answers are saved on this device. Waiting to sync…'):res.error);
+  if(!res.ok && version===updateVersion) {
+    if(res.timedOut && localSaved)message('Answers are saved on this device. Waiting to sync…','pending');
+    else message(res.error);
+  }
   else if(res.ok && version===updateVersion && !currentView?.failed) message('Answers saved on the server.','saved');
 }
 els.testSubmitBtn.onclick=()=> {
  if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
  const unanswered=currentView.test.questions.map((q,i)=>testAnswers[q.id]?.trim()?null:i+1).filter(n=>n!==null);
  $('submit-warning').textContent=unanswered.length?t(unanswered.length===1?'You have {count} unanswered question ({numbers}). Unanswered questions receive zero points. Submit anyway?':'You have {count} unanswered questions ({numbers}). Unanswered questions receive zero points. Submit anyway?',{count:unanswered.length,numbers:unanswered.join(', ')}):'';
+ $('submit-status').textContent=socket.connected?'':t('Offline. Reconnect before submitting.');
  $('submit-dialog').showModal();
 };
 $('submit-review').onclick=()=> $('submit-dialog').close();
+$('submit-dialog').oncancel=event=>{if(submitting)event.preventDefault();};
 $('submit-confirm').onclick=async()=>{
  if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
+ if(!socket.connected || els.testConnDot.classList.contains('offline')){$('submit-status').textContent=t('Offline. Reconnect before submitting.');return;}
+ $('submit-review').disabled=true;
+ $('submit-status').textContent=t('Submitting… Keep this page open until you receive a receipt.');
  submitting=true;els.testSubmitBtn.disabled=true;$('submit-confirm').disabled=true;clearTimeout(draftTimer);
  finalId ||= newId();
  remember();
@@ -337,10 +351,12 @@ $('submit-confirm').onclick=async()=>{
  if(res.timedOut && socket.connected && !currentView?.result) res=await emit('student:submit',payload);
  if(currentView?.result) res={ok:currentView.submissionRequestId===payload.requestId,view:currentView};
  submitting=false;els.testSubmitBtn.disabled=false;$('submit-confirm').disabled=false;
+ $('submit-review').disabled=false;
+ $('submit-status').textContent='';
  $('submit-dialog').close();
  if(res.conflict)renderedTest=false;
  if(res.view)showView(res.view);
- if(!res.ok && !res.conflict && !currentView?.result)message(res.error);
+ if(!res.ok && !res.conflict && !currentView?.result)message(res.timedOut?'Submission unconfirmed. Keep this page open and retry when connected.':res.error);
 };
 let timerSnapshot=null,extensionNoticeUntil=0,timerSyncing=false;
 function updateTimer(){

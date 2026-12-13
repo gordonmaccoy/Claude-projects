@@ -13,11 +13,21 @@ const stats=a=>[.5,.95,.99].map(q=>+a.sort((a,b)=>a-b)[Math.ceil(q*a.length)-1]?
 (async()=>{if(native) pg=await require('./local-test-postgres.cjs')();let store=req('./store').createStore(pool);await store.init();
 const app=req('./server').createApp({store,verifyUser:async id=>({id,email:id+"@example.invalid"}),aiConfigured:false});
 await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
-const open=()=>io('http://127.0.0.1:'+app.server.address().port,{transports:['websocket'],forceNew:true,reconnection:false});
+const failures=new WeakMap();
+let connectErrors=0;
+const open=(retry=false)=>{
+  const socket=io('http://127.0.0.1:'+app.server.address().port,{transports:['websocket'],forceNew:true,reconnection:retry,reconnectionAttempts:3});
+  socket.on('connect_error',error=>{connectErrors++;failures.set(socket,error.description?.code||error.message)});
+  socket.on('disconnect',reason=>failures.set(socket,reason));
+  return socket;
+};
 const assert=require('node:assert/strict');
 const rooms=Number(process.argv[3]||25), size=20, rounds=Number(process.argv[2]||20);
+const soak=process.argv.includes('--soak');
+const intervalMs=soak?30000:3000;
 assert(Number.isInteger(rooms)&&rooms>=1&&rooms<=250);
-assert(Number.isInteger(rounds)&&rounds>=2&&rounds<=300);
+assert(Number.isInteger(rounds)&&rounds>=2&&rounds<=(soak?960:300));
+if(soak)assert(native && rooms<=15);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const dashboard=[],ids=[],clients=[],teachers=[],receipts=new Set(),updates=Array(rooms).fill(0);
 const room=i=>Math.floor(i/size);
@@ -27,13 +37,17 @@ const send=(socket,event,data)=>socket.timeout(10000).emitWithAck(event,data).th
 async function phase(name,event,body,group=clients){
   const times=[],start=performance.now();sql=[];wait=[];writes=0;
   const results=await Promise.all(group.map(async(c,i)=>{
-    const t=performance.now(),r=await send(c,'student:'+event,body(i));
+    const t=performance.now(),r=await send(c,'student:'+event,body(i)).catch(error=>{
+      throw new Error(JSON.stringify({name,index:i,connected:c.connected,reason:failures.get(c),acked:times.length,total:group.length,message:error.message}));
+    });
     times.push(performance.now()-t);return r;
   }));
   console.log(JSON.stringify({name,count:group.length,ms:stats(times),wall:Math.round(performance.now()-start),sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576)}));
   return results;
 }
 const displays=[], displayUpdates=Array(rooms).fill(0);
+const teacherTimes=[],displayTimes=[];
+let submittedAt;
 try{
   for(let n=0;n<rooms;n++){
     const token='synthetic-'+n;
@@ -46,14 +60,22 @@ try{
     ids.push(session.id);
     const teacher=open();
     teachers.push(teacher);
+    teacher.on('professor:update',view=>{
+      if(submittedAt && !teacherTimes[n] && view.students.length===size && view.students.every(st=>st.result?.score!==undefined))
+        teacherTimes[n]=performance.now()-submittedAt;
+    });
     teacher.on('professor:update',view=>{assert.equal(view.id,session.id);dashboard[n]=view;updates[n]++});
     await send(teacher,'professor:watch',{sessionId:session.id,token});
     const display=open();
     displays.push(display);
+    display.on('display:update',view=>{
+      if(submittedAt && !displayTimes[n] && view.students.length===size && view.students.every(st=>st.submitted))
+        displayTimes[n]=performance.now()-submittedAt;
+    });
     display.on('display:update',view=>{assert.equal(view.title,session.test.title);displayUpdates[n]++});
     const watched=await send(display,'display:watch',{sessionId:session.id,token:session.displayToken});
     assert.equal(watched.view.title,session.test.title);
-    const wave=Array.from({length:size},open);
+    const wave=Array.from({length:size},()=>open());
     clients.push(...wave);
     await Promise.all(wave.map(c=>new Promise((resolve,reject)=>c.once('connect',resolve).once('connect_error',reject))));
   }
@@ -70,16 +92,22 @@ try{
     saves.forEach(r=>assert.equal(r.revision,k+1));
     if(k===Math.floor(rounds/2)){
       const subset=ids.map((_,n)=>n*size);
-      const fresh=subset.map(i=>{clients[i].disconnect();return clients[i]=open()});
+      const fresh=subset.map(i=>{clients[i].disconnect();return clients[i]=open(process.argv.includes('--retry-connect'))});
       const resumed=await phase('resume','join',j=>({...identity(subset[j]),resumeToken:joins[subset[j]].resumeToken}),fresh);
       resumed.forEach((r,j)=>assert.deepEqual(r.view.draft,answers[subset[j]]));
+      console.log(JSON.stringify({name:'transport',connectErrors,retry:process.argv.includes('--retry-connect')}));
     }
     if(k%10===9)await phase('visibility','visibility',()=>({visible:true}));
-    await pause(Math.max(0,3000-performance.now()+start));
+    await pause(Math.max(0,intervalMs-performance.now()+start));
   }
   const payload=i=>({revision:rounds,answers:answers[i],requestId:'synthetic-final-'+i});
+  submittedAt=performance.now();
   const finals=await phase('submit','submit',payload);
   const retries=await phase('retry','submit',payload);
+  const complete=()=>teacherTimes.filter(Boolean).length===rooms && displayTimes.filter(Boolean).length===rooms;
+  while(!complete() && performance.now()-submittedAt<10000)await pause(25);
+  assert.ok(complete(),'Not all dashboards received final results');
+  console.log(JSON.stringify({name:'final-views',rooms,teacher:stats(teacherTimes),display:stats(displayTimes)}));
   for(const [n,id] of ids.entries()){
     const s=await store.getSession(id);
     assert.equal(s.students.length,size);

@@ -1,4 +1,7 @@
 window.examioKorean = {
+ "Offline. Reconnect before submitting.":"오프라인 상태입니다. 인터넷에 다시 연결한 후 제출하세요.",
+ "Submitting… Keep this page open until you receive a receipt.":"제출 중입니다. 제출 확인 번호가 표시될 때까지 이 페이지를 닫지 마세요.",
+ "Submission unconfirmed. Keep this page open and retry when connected.":"제출이 확인되지 않았습니다. 이 페이지를 닫지 말고 인터넷에 다시 연결한 후 제출을 다시 시도하세요.",
  "Student activity displayed in real time":"학생 활동을 실시간으로 표시",
  "Student results recorded in real time":"학생 결과를 실시간으로 기록",
  "Leave off for a silly random name.":"끄면 재미있는 이름이 무작위로 생성됩니다.",

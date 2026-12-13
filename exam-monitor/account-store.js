@@ -14,6 +14,28 @@ function createAccountStore(rawPool){
    return current.client.query(sql,...args);
   },release(){}};
  }};
+ // Session writes first lock their existing owner, then the session. Keep the
+ // original path for legacy owners and operations nested inside a transaction.
+ async function withSessionOwner(id,fn,legacy){
+  if(context.getStore())return legacy();
+  const client=await rawPool.connect();
+  try{
+   await client.query('BEGIN');
+   const account=(await client.query(
+    'SELECT owner_id,state,profile FROM onscreen_v2_accounts WHERE owner_id=(SELECT owner_id FROM onscreen_v2_sessions WHERE id=$1) FOR UPDATE',[id]
+   )).rows[0];
+   if(account){
+    if(account.state!=='active')throw problem('Account deletion is in progress or complete.',423);
+    const ownerId=account.owner_id;
+    const result=await context.run({client,ownerId,account},()=>fn(client,ownerId));
+    await client.query('COMMIT');
+    return result;
+   }
+   await client.query('ROLLBACK');
+  }catch(error){await client.query('ROLLBACK');throw error;}
+  finally{client.release();}
+  return legacy();
+ }
  async function withOwner(ownerId,fn,{allowInactive=false}={}){
   const current=context.getStore();if(current){if(current.ownerId!==ownerId)throw new Error('Owner transaction mismatch');return fn(current.account);}
   const client=await rawPool.connect();try{await client.query('BEGIN');await client.query("INSERT INTO onscreen_v2_accounts(owner_id) VALUES($1) ON CONFLICT DO NOTHING",[ownerId]);
@@ -68,7 +90,7 @@ function createAccountStore(rawPool){
   },{allowInactive:true});},
   async delayDeletion(ownerId){await pool.query("UPDATE onscreen_v2_accounts SET retry_at=NOW()+INTERVAL '1 minute' WHERE owner_id=$1 AND state='deleting'",[ownerId]);}
  };
- return {pool,withOwner,methods,async init(){
+ return {pool,withOwner,withSessionOwner,methods,async init(){
   await rawPool.query("CREATE TABLE IF NOT EXISTS onscreen_v2_accounts(owner_id TEXT PRIMARY KEY,state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','deleting','deleted')),profile JSONB NOT NULL DEFAULT '{}'::jsonb,retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await rawPool.query("CREATE TABLE IF NOT EXISTS onscreen_v2_contacts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,request_key TEXT NOT NULL,data JSONB NOT NULL,status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','sent')),created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),next_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(owner_id,request_key))");
   await rawPool.query('CREATE INDEX IF NOT EXISTS onscreen_v2_contacts_owner ON onscreen_v2_contacts(owner_id,created_at DESC)');

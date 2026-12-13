@@ -162,32 +162,39 @@ function createStore(pool) {
       return (await pool.query("SELECT id FROM onscreen_v2_sessions WHERE data->>'phase' <> 'ended' AND data->>'deletedAt' IS NULL AND NOT EXISTS(SELECT 1 FROM onscreen_v2_accounts a WHERE a.owner_id=onscreen_v2_sessions.owner_id AND a.state<>'active')")).rows;
     },
     async mutate(id, fn, allowArchived=false) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const s = (await client.query("SELECT data FROM onscreen_v2_sessions WHERE id=$1 AND data->>'deletedAt' IS NULL FOR UPDATE", [id])).rows[0]?.data;
+      const apply = async (client,ownerId) => {
+        const s = (await client.query("SELECT data FROM onscreen_v2_sessions WHERE id=$1 AND owner_id=$2 AND data->>'deletedAt' IS NULL FOR UPDATE", [id,ownerId])).rows[0]?.data;
         if (!s) throw new Error('Session not found');
         if(s.archivedAt&&!allowArchived)throw Object.assign(new Error('Unarchive results before editing.'),{status:409});
         const before = JSON.stringify(s);
         const result = await fn(s,client);
         const after = JSON.stringify(s);
         if (before !== after) await client.query('UPDATE onscreen_v2_sessions SET data=$2 WHERE id=$1', [id, after]);
-        await client.query('COMMIT');
         return { session: s, result };
-      } catch (e) {
-        await client.query('ROLLBACK');
-        throw e;
-      } finally { client.release(); }
+      };
+      return accounts.withSessionOwner(id,apply,async()=>{
+        const owner=(await pool.query('SELECT owner_id FROM onscreen_v2_sessions WHERE id=$1',[id])).rows[0]?.owner_id;
+        if(!owner)throw new Error('Session not found');
+        return accounts.withOwner(owner,async()=>{
+          const client=await pool.connect();
+          try {
+            await client.query('BEGIN');
+            const result=await apply(client,owner);
+            await client.query('COMMIT');
+            return result;
+          } catch(error){await client.query('ROLLBACK');throw error;}
+          finally{client.release();}
+        });
+      });
     },
   };
   for(const name of ['initializeOnboarding','dismissOnboarding','createFolder','renameFolder','deleteFolder','saveTest','deleteTest','changeTrash','orderTests','orderFolders','deleteTrashResults']){
     const operation=store[name];store[name]=(...args)=>accounts.withOwner(args[0],()=>operation(...args));
   }
   const createSession=store.createSession;store.createSession=s=>accounts.withOwner(s.ownerId,()=>createSession(s));
-  const mutate=store.mutate;const lockedMutation=async(id,fn,allowArchived=false)=>{const owner=(await pool.query('SELECT owner_id FROM onscreen_v2_sessions WHERE id=$1',[id])).rows[0]?.owner_id;if(!owner)throw new Error('Session not found');return accounts.withOwner(owner,()=>mutate(id,fn,allowArchived));};
   // One application process. Reserve order before pool checkout so a later
   // deadline sweep cannot pass work waiting for a database connection.
-  store.mutate = require('./session-queue').createSessionQueue(lockedMutation);
+  store.mutate = require('./session-queue').createSessionQueue(store.mutate);
   store.examChange=(id,actor,action,fn,allowArchived=false)=>store.mutate(id,async(s,at,client)=>{
     if(s.ownerId!==actor)throw Object.assign(Error('Session not found'),{status:404});
     const result=await fn(s,at);
