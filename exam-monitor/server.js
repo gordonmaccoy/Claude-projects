@@ -26,9 +26,20 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   const io = new Server(server, { maxHttpBufferSize: 1024 * 1024, cors: { origin: config.origin || false },
     allowRequest: (req,done)=>done(null,allowOrigin(config,req.headers.origin)) });
   app.disable('x-powered-by');
+  // Log counts only, never request URLs, tokens, addresses or form values.
+  const denials={};
+  const deny=kind=>{denials[kind]=(denials[kind]||0)+1;};
+  const securityTimer=setInterval(()=>{
+    if(Object.keys(denials).length){
+      console.warn('Examio access denials', JSON.stringify(denials));
+      for(const key of Object.keys(denials))delete denials[key];
+    }
+  },60000);
+  securityTimer.unref();
   app.use((req, res, next) => {
     res.set('Content-Security-Policy', "frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
     res.set('X-Frame-Options','SAMEORIGIN');
+    res.once('finish',()=>{if([401,403,423,429].includes(res.statusCode))deny('http'+res.statusCode);});
     res.set('Referrer-Policy', 'no-referrer');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cache-Control', 'no-store');
@@ -79,7 +90,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   async function decorate(s, req) {
     const view = {...exam.privateView(s),serverNow:Date.now()};
     view.joinUrl = `${origin(req)}/student.html?session=${s.id}`;
-    view.displayUrl = `${origin(req)}/classroom.html#${s.id}/${s.displayToken}`;
+    if(s.displayToken)view.displayUrl = `${origin(req)}/classroom.html#${s.id}/${s.displayToken}`;
     return view;
   }
   const sent = new Map();
@@ -102,7 +113,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   }
   const grader=require('./grading-worker').createGradingWorker({store,grade:(...args)=>require('./ai-usage').withAIUsage(store,()=>gradeShortAnswer(...args)),broadcast});
   const queueGrading=s=>{if(s.gradingPending)void grader.process(s.id).catch(()=>console.error('Short-answer grading retry delayed'));};
-  api.post('/sessions/:id/grade-override',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session}=await store.mutate(req.params.id,s=>require('./grading').override(s,req.body.studentId,req.body.questionId,req.user.id,req.body.points,req.body.reason));await broadcast(session);res.json(await decorate(session,req));}));
+  api.post('/sessions/:id/grade-override',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session}=await store.examChange(req.params.id,req.user.id,'grade-override',s=>require('./grading').override(s,req.body.studentId,req.body.questionId,req.user.id,req.body.points,req.body.reason));await broadcast(session);res.json(await decorate(session,req));}));
   api.use(settingsController.router);
   api.use('/admin',adminController.router);
   api.get('/me', wrap(async(req, res) => res.json({...req.user,plan:store.accountPlan?await store.accountPlan(req.user.id):'beta',adminAllowed:await adminController.allowed(req.user),gradebooksAllowed:await adminController.allowed(req.user)||await store.gradebooksAllowed?.(req.user.id)||false})));
@@ -238,13 +249,13 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     res.status(503).json({error:'Unable to reserve a room name. Please try again.'});
   }));
   api.get('/archived-results',wrap(async(req,res)=>res.json(await Promise.all((await store.listSessions(req.user.id,true)).sort((a,b)=>b.archivedAt-a.archivedAt).map(s=>decorate(s,req))))));
-  api.post('/sessions/:id/archive',wrap(async(req,res)=>{await owned(req.params.id,req.user);if(typeof req.body.archived!=='boolean')return res.status(400).json({error:'Choose archive or unarchive.'});await store.mutate(req.params.id,s=>{if(s.mode!=='test'||s.phase!=='ended'||s.gradingPending)throw Object.assign(new Error('Only completed, fully graded results can be archived.'),{status:409});if(req.body.archived)s.archivedAt=Date.now();else delete s.archivedAt;},true);res.json({ok:true});}));
+  api.post('/sessions/:id/archive',wrap(async(req,res)=>{await owned(req.params.id,req.user);if(typeof req.body.archived!=='boolean')return res.status(400).json({error:'Choose archive or unarchive.'});await store.examChange(req.params.id,req.user.id,req.body.archived?'archive':'unarchive',s=>{if(s.mode!=='test'||s.phase!=='ended'||s.gradingPending)throw Object.assign(new Error('Only completed, fully graded results can be archived.'),{status:409});if(req.body.archived)s.archivedAt=Date.now();else delete s.archivedAt;},true);res.json({ok:true});}));
   api.get('/sessions/:id', wrap(async (req, res) => res.json(await decorate(await owned(req.params.id, req.user), req))));
   api.patch('/sessions/:id',wrap(async(req,res)=>{
     await owned(req.params.id,req.user);
     const title=typeof req.body.title === 'string' ? req.body.title.trim() : '';
     if(!title || title.length>120 || /[\x00-\x1f]/.test(title)) return res.status(400).json({error:'Result name must be 1–120 characters.'});
-    const {session}=await store.mutate(req.params.id,s=>{
+    const {session}=await store.examChange(req.params.id,req.user.id,'rename',s=>{
       if(s.ownerId!==req.user.id) throw new Error('Session not found');
       if(s.mode!=='test') {const e=new Error('Only tests can be renamed');e.status=409;throw e;}
       s.resultTitle=title;
@@ -253,7 +264,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   }));
   api.delete('/sessions/:id', wrap(async (req, res) => {
     await owned(req.params.id, req.user);
-    await store.mutate(req.params.id, s => {
+    await store.examChange(req.params.id, req.user.id, 'trash', s => {
       if (s.ownerId !== req.user.id) { const e = new Error('Session not found'); e.status = 404; throw e; }
       if (s.mode !== 'test' || s.phase !== 'ended') { const e = new Error('Only completed test results can be deleted'); e.status = 409; throw e; }
       // Hide results and invalidate their capabilities without irreversibly erasing grades.
@@ -261,10 +272,10 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     });
     res.json({ ok: true });
   }));
-  api.post('/sessions/:id/extend',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session,result}=await store.mutate(req.params.id,s=>{try{exam.extend(s,req.user.id,1);return null;}catch(e){return {error:e.message};}});await broadcast(session);if(result?.error)return res.status(409).json({error:result.error});res.json(await decorate(session,req));}));
+  api.post('/sessions/:id/extend',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session,result}=await store.examChange(req.params.id,req.user.id,'extend',s=>{try{exam.extend(s,req.user.id,1);return null;}catch(e){return {error:e.message};}});await broadcast(session);if(result?.error)return res.status(409).json({error:result.error});res.json(await decorate(session,req));}));
   for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
     await owned(req.params.id, req.user);
-    const { session } = await store.mutate(req.params.id, s => {
+    const { session } = await store.examChange(req.params.id,req.user.id,action, s => {
       if (s.ownerId !== req.user.id) throw new Error('Session not found');
       if(action==='next-question')exam.advanceQuestion(s,req.user.id,req.body.questionIndex);
       if (action === 'start') exam.start(s);
@@ -299,7 +310,9 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     res.set('Cache-Control','private, no-store');
     res.set('Content-Type',pdf?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.set('Content-Disposition', 'attachment; filename="examio-'+session.id+'.'+(pdf?'pdf':'xlsx')+'"; filename*=UTF-8\'\''+encodeURIComponent(filename).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase()));
-    res.send(full?await require('./student-results-pdf').studentResultsPdf(selected):pdf?await resultsPdf(selected,detail):workbook(selected,detail));
+    const report=full?await require('./student-results-pdf').studentResultsPdf(selected):pdf?await resultsPdf(selected,detail):workbook(selected,detail);
+    await store.recordExamEvent(req.user.id,'download-prepared',session.id);
+    res.send(report);
   }));
   api.post('/sessions/:id/email-export',wrap(async(req,res)=>{
     const original=await owned(req.params.id,req.user);
@@ -307,6 +320,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     if(req.body.email!==undefined&&(typeof req.body.email!=='string'||req.body.email.trim().toLowerCase()!==req.user.email?.toLowerCase()))return res.status(400).json({error:'Grades can only be emailed to your signed-in email address.'});
     const {session}=await store.mutate(req.params.id,s=>exam.sweep(s));
     const selected=require('./export-selection').selectExportStudents(session,req.body.studentIds);
+    await store.recordExamEvent(req.user.id,'email-requested',session.id);
     try{res.json(await exportMailer.send({session:selected,user:req.user,email:req.user.email,detail:req.body.detail,requestId:req.body.requestId}));}
     catch(error){res.status(error.status||502).json({error:error.message});}
   }));
@@ -341,7 +355,10 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         if (inFlight >= 8) return ack({ ok: false, error: 'Too many pending requests' });
         inFlight++;
         try { ack({ ok: true, ...await handler(data || {}) }); }
-        catch (error) { ack({ ok: false, error: examError(error) }); }
+        catch (error) {
+          if(['professor:watch','display:watch','student:join'].includes(name))deny(name);
+          ack({ ok: false, error: examError(error) });
+        }
         finally { inFlight--; }
       });
     }
@@ -475,13 +492,16 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   const timer = sweepInterval ? setInterval(tick, sweepInterval) : null;
   let gameSweeping=false;
   const gameTimer=sweepInterval?setInterval(async()=>{if(gameSweeping)return;gameSweeping=true;try{await gameController.tick();}catch(error){console.error('Game storage unavailable');}finally{gameSweeping=false;}},sweepInterval):null;
-  const purgeTrash=()=>store.purgeExpiredTrash().catch(()=>console.error('Trash cleanup failed'));
+  const purgeTrash=()=>Promise.all([
+    store.purgeExpiredTrash().catch(()=>console.error('Trash cleanup failed')),
+    store.cleanupExamData?.().catch(()=>console.error('Exam data cleanup failed'))
+  ]);
   const trashTimer=sweepInterval?setInterval(purgeTrash,60*60*1000):null;
   if(trashTimer) void purgeTrash();
   const settingsTimer = sweepInterval ? setInterval(()=>settingsController.runJobs().catch(()=>console.error('Support background retry failed')),60000) : null;
   const billingTimer=sweepInterval&&store.syncBilling?setInterval(()=>store.syncBilling().catch(()=>console.error('Billing sync delayed')),60*60*1000):null;
   if(billingTimer){billingTimer.unref();void store.syncBilling().catch(()=>console.error('Billing sync delayed'));}
-  return { app, server, io, tick, runGrading:()=>grader.tick(), runSettingsJobs:()=>settingsController.runJobs(), close: async () => { if(billingTimer)clearInterval(billingTimer); if (timer) clearInterval(timer);if(gameTimer)clearInterval(gameTimer);if(settingsTimer)clearInterval(settingsTimer);if(trashTimer)clearInterval(trashTimer); await grader.close(); await new Promise(resolve => io.close(resolve)); } };
+  return { app, server, io, tick, runGrading:()=>grader.tick(), runSettingsJobs:()=>settingsController.runJobs(), close: async () => { clearInterval(securityTimer);if(billingTimer)clearInterval(billingTimer); if (timer) clearInterval(timer);if(gameTimer)clearInterval(gameTimer);if(settingsTimer)clearInterval(settingsTimer);if(trashTimer)clearInterval(trashTimer); await grader.close(); await new Promise(resolve => io.close(resolve)); } };
 }
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required. Configure PostgreSQL for this deployment.');

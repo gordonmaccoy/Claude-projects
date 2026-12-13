@@ -65,7 +65,7 @@ function newSession(ownerId, test, now = Date.now(), options={}) {
   return { id: randomBytes(6).toString('hex').toUpperCase(), ownerId, displayToken: token(),
     roomName:room.name,roomKey:room.key,
     mode: test ? 'test' : 'calculator', test: test ? structuredClone(test) : null,
-    phase: test ? 'waiting' : 'running', createdAt: now, startedAt: test ? null : now,
+    accessRetentionDays:30, phase: test ? 'waiting' : 'running', createdAt: now, startedAt: test ? null : now,
     ...settings,deadlineAt:null,extensionVersion:0,endedAt: null, students: [] };
 }
 function join(s, input, now = Date.now()) {

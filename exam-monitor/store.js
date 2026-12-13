@@ -1,5 +1,6 @@
 // PostgreSQL is the authority: no successful write is acknowledged before COMMIT.
 // V2 tables are additive. Legacy onscreen_* records are preserved for explicit migration.
+const governance=require('./exam-governance');
 const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const trashTables = { quizzes: 'onscreen_v2_tests', results: 'onscreen_v2_sessions' };
 
@@ -110,6 +111,7 @@ function createStore(pool) {
     },
     async deleteTrashResults(ownerId,ids,now=Date.now()) {
       const {rows}=await pool.query("DELETE FROM onscreen_v2_sessions WHERE owner_id=$1 AND id=ANY($2::text[]) AND (data->>'deletedAt')::bigint>$3 RETURNING id",[ownerId,ids,now-TRASH_RETENTION_MS]);
+      for(const row of rows)await governance.record(pool,ownerId,'purge',row.id);
       return rows.length;
     },
     async listTrash(ownerId,now=Date.now()) {
@@ -130,13 +132,17 @@ function createStore(pool) {
       const table=trashTables[kind];
       const condition="WHERE owner_id=$1 AND id=$2 AND (data->>'deletedAt')::bigint>$3 RETURNING id";
       const query=restore?`UPDATE ${table} SET data=data-'deletedAt' ${condition}`:`DELETE FROM ${table} ${condition}`;
-      return (await pool.query(query,[ownerId,id,now-TRASH_RETENTION_MS])).rows.length>0;
+      const changed=(await pool.query(query,[ownerId,id,now-TRASH_RETENTION_MS])).rows.length>0;
+      if(changed && kind==='results')await governance.record(pool,ownerId,restore?'restore':'purge',id);
+      return changed;
     },
     async purgeExpiredTrash(now=Date.now()) {
       for(const table of Object.values(trashTables)) {
         await pool.query(`DELETE FROM ${table} WHERE (data->>'deletedAt')::bigint<=$1`,[now-TRASH_RETENTION_MS]);
       }
     },
+    cleanupExamData(now=Date.now()){return governance.cleanup(pool,now);},
+    recordExamEvent(actor,action,id){return governance.record(pool,actor,action,id);},
     async createSession(s) {
       await pool.query('INSERT INTO onscreen_v2_sessions(id,owner_id,data) VALUES($1,$2,$3)', [s.id, s.ownerId, JSON.stringify(s)]);
       return s;
@@ -162,7 +168,7 @@ function createStore(pool) {
         if (!s) throw new Error('Session not found');
         if(s.archivedAt&&!allowArchived)throw Object.assign(new Error('Unarchive results before editing.'),{status:409});
         const before = JSON.stringify(s);
-        const result = await fn(s);
+        const result = await fn(s,client);
         const after = JSON.stringify(s);
         if (before !== after) await client.query('UPDATE onscreen_v2_sessions SET data=$2 WHERE id=$1', [id, after]);
         await client.query('COMMIT');
@@ -181,6 +187,12 @@ function createStore(pool) {
   // One application process. Reserve order before pool checkout so a later
   // deadline sweep cannot pass work waiting for a database connection.
   store.mutate = require('./session-queue').createSessionQueue(lockedMutation);
+  store.examChange=(id,actor,action,fn,allowArchived=false)=>store.mutate(id,async(s,at,client)=>{
+    if(s.ownerId!==actor)throw Object.assign(Error('Session not found'),{status:404});
+    const result=await fn(s,at);
+    if(!result?.error)await governance.record(client,actor,action,id);
+    return result;
+  },allowArchived);
   const sharing=require('./sharing-store').createSharingStore(pool,accounts,store);
   const games=require('./game-store').createGameStore(pool,accounts);
   const admin=require('./admin-store').createAdminStore(pool,accounts);

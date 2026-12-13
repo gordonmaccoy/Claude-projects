@@ -38,7 +38,7 @@ function createSessionQueue(lockedMutation) {
       } else {
         queue.shift();
         try {
-          first.resolve(await lockedMutation(id, s => first.fn(s, first.at), first.allowArchived));
+          first.resolve(await lockedMutation(id, (s,client) => first.fn(s, first.at,client), first.allowArchived));
         } catch (error) { first.reject(error); }
       }
     }
