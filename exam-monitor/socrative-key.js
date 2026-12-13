@@ -25,9 +25,19 @@ async function readSocrativeKey(document) {
       if(!rows.length||Math.abs(rows.at(-1).y-y)>1.1) rows.push({y,items:[]});
       rows.at(-1).items.push(item);
     }
-    for(const row of rows) {
+    for(let index=0;index<rows.length;index++) {
+      const row=rows[index];
       const ordered=row.items.sort((a,b)=>a.transform[4]-b.transform[4]);
       const [label,...rest]=ordered;
+      // Some Socrative labels sit one line above their indented choice.
+      // Keep the label coordinates for reading the green answer mark.
+      const next=rows[index+1];
+      if(current&&!rest.length&&/^[A-E]$/.test(label.str.trim())&&
+        label.transform[4]<current.textX-4&&next&&row.y-next.y<=20&&
+        next.items.every(item=>item.transform[4]>=current.textX-4)) {
+        rest.push(...next.items.sort((a,b)=>a.transform[4]-b.transform[4]));
+        index++;
+      }
       const text=clean(rest.map(item=>item.str).join(' '));
       const number=label.str.trim().match(/^(\d+)\.$/);
       const letter=label.str.trim();
@@ -49,7 +59,8 @@ async function readSocrativeKey(document) {
         if(current.options.length) current.options.at(-1).text+=' '+continuation;
         // Socrative short-answer keys are printed slightly left of the stem.
         // Keep them separate instead of merging the key into the question.
-        else if(ordered[0].transform[4]<current.textX-2)current.answers.push(continuation);
+        // Opening quotes can shift the first line right by about 2.5 points.
+        else if(ordered[0].transform[4]<current.textX-4)current.answers.push(continuation);
         else current.text+=' '+continuation;
       }
     }

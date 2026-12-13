@@ -22,3 +22,16 @@ const result=await importer({source:'1. What is 2 + 2?\nA. 4 *\nB. 5\n2. What is
 test('supplied short-answer rows are separate from wrapped stems in a real PDF',async()=>{
 const pdf=await PDFDocument.create(),page=pdf.addPage(),font=await pdf.embedFont(StandardFonts.Helvetica),text=(value,x,y)=>page.drawText(value,{x,y,font,size:12});text('Answer Key',40,760);text('November 14, 2026',40,740);text('Grammar Quiz',40,720);text('1.',40,680);text('Complete the sentence:',70,680);text('I ___ studying now.',70,666);text('am',62,642);const parsed=parseTest(await extractDocument({originalname:'short.pdf',buffer:Buffer.from(await pdf.save())}));assert.equal(parsed.test.questions.length,1);assert.equal(parsed.test.questions[0].text,'Complete the sentence: I ___ studying now.');assert.deepEqual(parsed.test.questions[0].acceptedAnswers,['am']);
 });
+test('Socrative choices below standalone labels retain their order and check mark',async()=>{
+ const pdf=await PDFDocument.create(),page=pdf.addPage();
+ const line=(value,x,y)=>page.drawText(value,{x,y,size:12});
+ line('Answer Key',40,760);line('September 27, 2026',40,740);line('Economics',40,720);
+ line('1.',40,680);line('"Which',72.5,680);line('term?"',70,666);
+ line('A',50,650);line('utility',70,636);line('B',50,616);line('marginal utility',70,616);
+ line('C',50,596);line('opportunity cost',70,596);line('D',50,576);line('sunk costs',70,562);
+ page.drawRectangle({x:40,y:577,width:6,height:7,color:rgb(0,0.8,0)});
+ const [q]=parseTest(await extractDocument({originalname:'split.pdf',buffer:Buffer.from(await pdf.save())})).test.questions;
+ assert.equal(q.text,'"Which term?"');
+ assert.deepEqual(q.options.map(o=>o.text),['utility','marginal utility','opportunity cost','sunk costs']);
+ assert.equal(q.correctOptionId,q.options[3].id);
+});
