@@ -489,7 +489,7 @@ async function main() {
   const pool = new Pool({ ...database, max: 10, connectionTimeoutMillis: 10000 });
   const store = createStore(pool); await store.init();
   const runtime = createApp({ store, config, verifyUser: createVerifier(config) });
-  setTimeout(()=>benchmark(pool).catch(()=>console.log('EXCHECK aborted')),12000);
+  setTimeout(()=>benchmark(pool,runtime.io).catch(()=>console.log('EXCHECK aborted')),12000);
   runtime.server.listen(process.env.PORT || 3100, () => console.log('Examio server started'));
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { await runtime.close(); await pool.end(); });
 }
@@ -497,14 +497,20 @@ if (require.main === module) main().catch(error => { console.error('Startup fail
 module.exports = { createApp };
 
 // Temporary Development-only benchmark. No public test endpoint.
-async function benchmark(pool){
+async function benchmark(pool,live){
   if(process.env.RAILWAY_ENVIRONMENT_ID!=='99ae8a06-9792-4951-b383-2c2c1112c3ad' ||
      process.env.RAILWAY_SERVICE_ID!=='57094ccc-e98f-4a45-b0b0-c99b75a0ef67') return;
   const {spawn}=require('node:child_process');
   const id='bench_'+require('node:crypto').randomBytes(12).toString('hex');
   const sql=await pool.connect();
   try{
-    const busy=async()=> (await sql.query("SELECT EXISTS(SELECT 1 FROM onscreen_v2_sessions WHERE data->>'phase'='running' AND data->>'deletedAt' IS NULL) AS busy")).rows[0].busy;
+    const busy=async()=>live.engine.clientsCount>0 || (await sql.query(`SELECT EXISTS(
+      SELECT 1 FROM onscreen_v2_sessions WHERE data->>'phase' IN ('waiting','running','paused')
+      AND data->>'deletedAt' IS NULL AND (
+        greatest((data->>'createdAt')::bigint,(data->>'startedAt')::bigint,(data->>'deadlineAt')::bigint,
+          (SELECT max((item->>'lastSeen')::bigint) FROM jsonb_array_elements(data->'students') item))
+            >= $1 OR data->>'createdAt' IS NULL)
+      ) AS busy`,[Date.now()-86400000])).rows[0].busy;
     if(await busy()) return console.log('EXCHECK busy');
     await sql.query('CREATE SCHEMA '+id);
     try{
@@ -518,9 +524,11 @@ async function benchmark(pool){
           if(line.startsWith('{"name"')||line.startsWith('verified'))console.log('EXCHECK '+line);
         });
         child.stderr.on('data',buf=>console.log('EXCHECK failure '+(buf.toString().match(/AssertionError|timeout|MODULE_NOT_FOUND|ECONNREFUSED|permission denied|does not exist|duplicate|Invalid authentication|timed out|SyntaxError|TypeError/i)?.[0]||'error')));
+        const stop=()=>child.kill();
+        live.engine.once('connection',stop);
         const timeout=setTimeout(()=>child.kill(),120000);
         const [code]=await require('node:events').once(child,'close');
-        clearTimeout(timeout);
+        live.engine.off('connection',stop);clearTimeout(timeout);
         if(code!==0)return console.log('EXCHECK stopped');
       }
     }finally{
