@@ -1,6 +1,6 @@
 // From exam-monitor: node scripts/check-classrooms.cjs [rounds] [rooms]
 // Local PGlite by default. Append --postgres after both numbers for Windows PostgreSQL. Each round synchronizes 20 edits per room every 3 seconds.
-// Timings are p50, p95 and p99 in milliseconds. RSS includes the clients and DB.
+// Timings are p50, p95 and p99 in milliseconds. RSS includes clients, excludes native PostgreSQL.
 const req=require('module').createRequire(process.cwd()+'/package.json'),{PGlite}=req('@electric-sql/pglite'),{io}=req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new PGlite();
 let tail=Promise.resolve(),sql=[],wait=[],writes=0;
 let pg;
@@ -16,7 +16,7 @@ await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
 const open=()=>io('http://127.0.0.1:'+app.server.address().port,{transports:['websocket'],forceNew:true,reconnection:false});
 const assert=require('node:assert/strict');
 const rooms=Number(process.argv[3]||25), size=20, rounds=Number(process.argv[2]||20);
-assert(Number.isInteger(rooms)&&rooms>=1&&rooms<=50);
+assert(Number.isInteger(rooms)&&rooms>=1&&rooms<=250);
 assert(Number.isInteger(rounds)&&rounds>=2&&rounds<=300);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const dashboard=[],ids=[],clients=[],teachers=[],receipts=new Set(),updates=Array(rooms).fill(0);
@@ -33,16 +33,26 @@ async function phase(name,event,body,group=clients){
   console.log(JSON.stringify({name,count:group.length,ms:stats(times),wall:Math.round(performance.now()-start),sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576)}));
   return results;
 }
+const displays=[], displayUpdates=Array(rooms).fill(0);
 try{
   for(let n=0;n<rooms;n++){
     const token='synthetic-'+n;
     const session=exam.newSession(token,{title:'Room '+n,questions:Array.from({length:20},(_,i)=>({id:'q'+i,text:'Example '+i,options:['a','b','c','d'].map(id=>({id,text:'Option '+id})),correctOptionId:'a'}))});
+    // This fixture bypasses the HTTP launcher and its room collision retries.
+    const roomName=require('../rooms').roomName('Synthetic room '+n);
+    session.roomName=roomName.name;
+    session.roomKey=roomName.key;
     await store.createSession(session);
     ids.push(session.id);
     const teacher=open();
     teachers.push(teacher);
     teacher.on('professor:update',view=>{assert.equal(view.id,session.id);dashboard[n]=view;updates[n]++});
     await send(teacher,'professor:watch',{sessionId:session.id,token});
+    const display=open();
+    displays.push(display);
+    display.on('display:update',view=>{assert.equal(view.title,session.test.title);displayUpdates[n]++});
+    const watched=await send(display,'display:watch',{sessionId:session.id,token:session.displayToken});
+    assert.equal(watched.view.title,session.test.title);
     const wave=Array.from({length:size},open);
     clients.push(...wave);
     await Promise.all(wave.map(c=>new Promise((resolve,reject)=>c.once('connect',resolve).once('connect_error',reject))));
@@ -74,6 +84,7 @@ try{
     const s=await store.getSession(id);
     assert.equal(s.students.length,size);
     assert(updates[n]>0);
+    assert(displayUpdates[n]>0);
     assert.equal(dashboard[n].students.length,size);
     assert(dashboard[n].students.every(st=>st.result && st.result.score!==undefined));
     for(const st of s.students){
@@ -92,7 +103,7 @@ try{
   assert.equal(receipts.size,clients.length);
   console.log('verified',receipts.size,'receipts across',rooms,'rooms, minimum teacher updates',Math.min(...updates));
 }finally{
-  for(const socket of [...teachers,...clients])socket.disconnect();
+  for(const socket of [...teachers,...displays,...clients])socket.disconnect();
   await app.close();await (pg||db).close();
 }
 })().catch(e=>{console.error(e);process.exitCode=1});

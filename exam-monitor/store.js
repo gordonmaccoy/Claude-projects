@@ -158,7 +158,8 @@ function createStore(pool) {
     },
     async gradingSessions(){return (await pool.query("SELECT data FROM onscreen_v2_sessions WHERE data->>'gradingPending'='true' AND data->>'deletedAt' IS NULL AND EXISTS(SELECT 1 FROM jsonb_array_elements(data->'students') st CROSS JOIN LATERAL jsonb_each(COALESCE(st->'grades','{}'::jsonb)) g WHERE g.value->>'status'<>'graded' AND COALESCE((g.value->>'nextAttemptAt')::numeric,0)<=$1 AND (g.value->>'status'<>'processing' OR COALESCE((g.value->>'leaseUntil')::numeric,0)<=$1)) AND NOT EXISTS(SELECT 1 FROM onscreen_v2_accounts a WHERE a.owner_id=onscreen_v2_sessions.owner_id AND a.state<>'active') ORDER BY created_at LIMIT 25",[Date.now()])).rows.map(r=>r.data);},
     async activeSessions() {
-      return (await pool.query("SELECT data FROM onscreen_v2_sessions WHERE data->>'phase' <> 'ended' AND NOT EXISTS(SELECT 1 FROM onscreen_v2_accounts a WHERE a.owner_id=onscreen_v2_sessions.owner_id AND a.state<>'active')")).rows.map(r => r.data);
+      // The sweep loads the current state under lock. Avoid transferring every answer twice.
+      return (await pool.query("SELECT id FROM onscreen_v2_sessions WHERE data->>'phase' <> 'ended' AND data->>'deletedAt' IS NULL AND NOT EXISTS(SELECT 1 FROM onscreen_v2_accounts a WHERE a.owner_id=onscreen_v2_sessions.owner_id AND a.state<>'active')")).rows;
     },
     async mutate(id, fn, allowArchived=false) {
       const client = await pool.connect();

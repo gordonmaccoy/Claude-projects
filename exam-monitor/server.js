@@ -472,10 +472,13 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     // Connection loss alone is not student activity and does not change monitoring status.
 
   });
-  let sweeping = false;
-  async function tick() {
-    if (sweeping) return;
-    sweeping = true;
+  let activeSweep, closing = false;
+  function tick() {
+    if (closing) return Promise.resolve();
+    if (!activeSweep) activeSweep = sweepSessions().finally(() => { activeSweep = undefined; });
+    return activeSweep;
+  }
+  async function sweepSessions() {
     try {
       // An identity provider outage must not block deadline processing.
       for (const socket of io.sockets.sockets.values()) {
@@ -487,7 +490,6 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         await broadcast(session);
       }
     } catch (error) { console.error('Monitoring storage unavailable'); }
-    finally { sweeping = false; }
   }
   const timer = sweepInterval ? setInterval(tick, sweepInterval) : null;
   let gameSweeping=false;
@@ -501,7 +503,13 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   const settingsTimer = sweepInterval ? setInterval(()=>settingsController.runJobs().catch(()=>console.error('Support background retry failed')),60000) : null;
   const billingTimer=sweepInterval&&store.syncBilling?setInterval(()=>store.syncBilling().catch(()=>console.error('Billing sync delayed')),60*60*1000):null;
   if(billingTimer){billingTimer.unref();void store.syncBilling().catch(()=>console.error('Billing sync delayed'));}
-  return { app, server, io, tick, runGrading:()=>grader.tick(), runSettingsJobs:()=>settingsController.runJobs(), close: async () => { clearInterval(securityTimer);if(billingTimer)clearInterval(billingTimer); if (timer) clearInterval(timer);if(gameTimer)clearInterval(gameTimer);if(settingsTimer)clearInterval(settingsTimer);if(trashTimer)clearInterval(trashTimer); await grader.close(); await new Promise(resolve => io.close(resolve)); } };
+  return { app, server, io, tick, runGrading:()=>grader.tick(), runSettingsJobs:()=>settingsController.runJobs(), close: async () => {
+    closing = true;
+    for (const handle of [securityTimer,billingTimer,timer,gameTimer,settingsTimer,trashTimer]) clearInterval(handle);
+    await activeSweep;
+    await grader.close();
+    await new Promise(resolve => io.close(resolve));
+  } };
 }
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required. Configure PostgreSQL for this deployment.');

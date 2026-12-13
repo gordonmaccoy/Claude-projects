@@ -85,6 +85,9 @@ test('HTTP/socket exam flow enforces ownership, recovers after restart, sanitize
     await request(`/api/sessions/${calc.body.id}/end`, 'POST', {});
     assert.equal((await request('/api/sessions')).body.some(s => s.id === calc.body.id), false);
     const launched = await request('/api/sessions', 'POST', { testId: saved.body.id });
+    const pendingSweep = await store.activeSessions();
+    assert.ok(pendingSweep.some(s => s.id === launched.body.id));
+    assert.ok(pendingSweep.every(s => Object.keys(s).length === 1 && typeof s.id === 'string'));
     const sid = launched.body.id;
     assert.equal((await request(`/api/sessions/${sid}`, 'DELETE')).status, 409);
     assert.equal((await request(`/api/sessions/${sid}`,'PATCH',{title:'Section A'})).body.title,'Section A');assert.equal((await store.getSession(sid)).test.title,'Quiz');
