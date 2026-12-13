@@ -28,11 +28,11 @@ test('PDF starts each student on a fresh page and paginates long responses',asyn
 });
 test('HTTP selection applies to Excel/PDF and rejects invalid or non-PDF full reports',async()=>{
  const {createApp}=require('../server'),{once}=require('node:events'),{unzipSync,strFromU8}=require('fflate');
- const s={...fixture,ownerId:'owner'},store={accountState:async()=> 'active',getSession:async()=>s,mutate:async()=>({session:s})};
+ const s={...fixture,ownerId:'owner'},events=[],store={recordExamEvent:async(...args)=>{events.push(args)},accountState:async()=> 'active',getSession:async()=>s,mutate:async()=>({session:s})};
  const app=createApp({store,verifyUser:async token=>({id:token,email:'owner@example.com'}),sweepInterval:0});app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
  const get=(query,owner='owner')=>fetch('http://127.0.0.1:'+app.server.address().port+'/api/sessions/REPORT1/export?'+query,{headers:{Authorization:'Bearer '+owner}});
  try{
-  const q='studentIds='+encodeURIComponent('["s1"]');const r=await get('format=xlsx&detail=1&'+q);assert.equal(r.status,200);const sheet=strFromU8(unzipSync(new Uint8Array(await r.arrayBuffer()))['xl/worksheets/sheet1.xml']);assert.ok(sheet.includes('이우진'));assert.ok(!sheet.includes('Sara Ahmed'));
+  const q='studentIds='+encodeURIComponent('["s1"]');const r=await get('format=xlsx&detail=1&'+q);assert.equal(r.status,200);assert.deepEqual(events,[['owner','download-prepared',s.id]]);const sheet=strFromU8(unzipSync(new Uint8Array(await r.arrayBuffer()))['xl/worksheets/sheet1.xml']);assert.ok(sheet.includes('이우진'));assert.ok(!sheet.includes('Sara Ahmed'));
   assert.equal((await get('format=pdf&report=full&'+q,'stranger')).status,404);
   assert.equal((await get('format=xlsx&report=full')).status,400);assert.equal((await get('studentIds=%5B%5D')).status,400);
   const full=await get('format=pdf&report=full&'+q);assert.equal(full.status,200);assert.equal((await PDFDocument.load(await full.arrayBuffer())).getPageCount(),1);

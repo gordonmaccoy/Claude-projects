@@ -9,7 +9,7 @@ test('professor Game Library is a dashboard tab, not a navigation link',()=>{
  assert.doesNotMatch(html,/<a[^>]*href="\/game-library\.html"[^>]*>Game Library<\/a>/);
  const js=read('professor.js');
  assert.match(js,/gameWorkspace\.setActive\(name==='games'\)/);
- assert.match(js,/function clearPrivateWorkspace\(\) \{\s*gameWorkspace\.reset\(\)/);
+ assert.match(js,/function clearPrivateWorkspace\(\) \{(?:(?!\n\})[\s\S])*?gameWorkspace\.reset\(\)/);
  assert.match(read('game-library.html'),/<header><a class="brand" href="\/"[^>]*>/);
 });
 test('Game Library loads only upon activation, preserves state across tabs and clears on signout',()=>{
