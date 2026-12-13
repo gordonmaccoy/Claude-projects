@@ -2,7 +2,8 @@
 // Local PGlite by default. Append --postgres after both numbers for Windows PostgreSQL. Each round synchronizes 20 edits per room every 3 seconds.
 // Timings are p50, p95 and p99 in milliseconds. RSS excludes native PostgreSQL.
 // --postgres --split reports server-only RSS. --full-echo simulates older clients.
-const req=require('module').createRequire(process.cwd()+'/package.json'),{PGlite}=req('@electric-sql/pglite'),{io}=req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new PGlite();
+const req=require('module').createRequire(process.cwd()+'/package.json'),hosted=process.env.EXAMIO_FIXTURE_SCHEMA,
+ {io}=hosted?require('./fixture-client.cjs'):req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new (req('@electric-sql/pglite').PGlite)();
 let tail=Promise.resolve(),sql=[],wait=[],writes=0;
 let pg;
 async function connect(){if(pg){
@@ -12,7 +13,14 @@ async function connect(){if(pg){
 const pool={connect,query:async(...a)=>{let c=await connect();try{return await c.query(...a)}finally{c.release()}}};
 const stats=a=>[.5,.95,.99].map(q=>+a.sort((a,b)=>a-b)[Math.ceil(q*a.length)-1]?.toFixed(2));
 async function startFixture(){
-if(native) pg=await require('./local-test-postgres.cjs')();
+if(hosted){
+ if(!/^verification_[a-f0-9]{24}$/.test(hosted)||!native)throw Error('Invalid test schema');
+ const config=req('./development-database').developmentDatabase(process.env);
+ const p=new (req('pg').Pool)({...config,max:10,connectionTimeoutMillis:10000,options:'-c search_path='+hosted+' -c statement_timeout=10000'});
+ const {rows}=await p.query('select current_schema() as name, current_schemas(false) as schemas');
+ if(rows[0].name!==hosted||rows[0].schemas.length!==1)throw Error('Isolation failed');
+ pg={pool:p,close:()=>p.end()};
+}else if(native) pg=await require('./local-test-postgres.cjs')();
 const store=req('./store').createStore(pool);await store.init();
 const app=req('./server').createApp({store,verifyUser:async id=>({id,email:id+"@example.invalid"}),aiConfigured:false});
 await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
