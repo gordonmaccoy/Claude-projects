@@ -19,11 +19,73 @@ let completingCalculator=false;
 const securityGuard=window.examioStudentSecurity({document,window,root:els.testQuestions,button:$('student-fullscreen'),status:$('fullscreen-status'),t,report:type=>{if(joined&&socket.connected)socket.emit('student:security',{type},()=>{});}});
 let reconnectTimer, connectionVersion=0;
 const connectionNotice=$('student-connection');
-const message=text=>$('student-notice').textContent=t(text || '');
+function message(text,state='error'){
+  const el=$('student-notice');
+  el.dataset.state=state;
+  el.textContent=t(text || '');
+}
 const emit=(event,data)=>new Promise(resolve=>socket.timeout(10000).emit(event,data,(err,res)=>resolve(err?{ok:false,timedOut:true,error:t('The connection timed out. Please try again.')}:res)));
 function showJoinError(text) { els.joinError.hidden=false; els.joinError.textContent=t(text); }
 function savedToken() { try { return memoryToken || localStorage.getItem(resumeKey); } catch { return memoryToken; } }
-function saveDraft() { try { localStorage.setItem(draftKey,JSON.stringify(testAnswers)); } catch {} }
+let savedVersion=0, draftInFlight=false, localSaved=false;
+let revision=0, pending=null, attempt, recovering=false, finalId, saveId;
+const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+function remember(){
+  pending={attempt,revision,answers:{...testAnswers},finalId};
+  try { localStorage.setItem(draftKey,JSON.stringify(pending)); return true; }
+  catch { return false; }
+}
+function forgetDraft(){
+  pending=null;
+  try { localStorage.removeItem(draftKey); } catch {}
+}
+function restoreDraft(view){
+  revision=view.draftRevision || 0;
+  savedVersion=++updateVersion;
+  if(!pending)try{pending=JSON.parse(localStorage.getItem(draftKey));}catch{}
+  if(!pending || pending.attempt!==attempt || !pending.answers){pending=null;return;}
+  const local=pending.answers;
+  const candidate={...view.draft};
+  for(const q of view.test.questions){
+    if(view.flow?.lockedIds?.includes(q.id))continue;
+    const value=local[q.id];
+    if(['blank','short'].includes(q.type) ? typeof value==='string' && value.length<=(q.type==='short'?2000:300) : q.options.some(o=>o.id===value))
+      candidate[q.id]=value;
+  }
+  finalId=pending.finalId;
+  if(!Object.keys(candidate).some(id=>candidate[id]!==view.draft?.[id])){
+    if(!finalId)forgetDraft();
+    return;
+  }
+  if(pending.revision===revision){testAnswers=candidate;updateVersion++;message('Answers are saved on this device. Waiting to sync…','pending');return;}
+  recovering=true;
+  const dialog=$('draft-conflict');
+  $('submit-dialog').close();
+  dialog.oncancel=e=>e.preventDefault();
+  function choose(device){
+    dialog.close();
+    recovering=false;
+    finalId=null;
+    forgetDraft();
+    if(device){
+      testAnswers=candidate;
+      updateVersion++;
+      saveDraft();
+      renderTestQuestions(view.test.questions);
+      renderDeliveryControls(view);
+      uploadDraft();
+    }else message('Answers saved on the server.','saved');
+  }
+  $('keep-server').onclick=()=>choose(false);
+  $('use-device').onclick=()=>choose(true);
+  dialog.showModal();
+}
+function saveDraft() {
+  finalId=null;
+  localSaved=remember();
+  if(localSaved) message('Answers are saved on this device. Waiting to sync…','pending');
+  else message('Device storage unavailable. Keep this page open until the server confirms.');
+}
 async function join(input) {
   if(input.name) {
     memoryToken = savedToken() || Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -31,7 +93,7 @@ async function join(input) {
     try { localStorage.setItem(resumeKey,memoryToken); } catch { message(t('Resume is available while this page stays open. This browser cannot save the resume link across reloads.')); }
   }
   const connection=connectionVersion;
-  const res=await emit('student:join',{sessionId,...input,deviceHints:{platform:navigator.platform,maxTouchPoints:navigator.maxTouchPoints}});
+  const res=await emit('student:join',{sessionId,...input,revisioned:true,deviceHints:{platform:navigator.platform,maxTouchPoints:navigator.maxTouchPoints}});
   if(connection!==connectionVersion)return;
   if(!res.ok) { if(joined) {
     connectionNotice.textContent=res.timedOut?t('Still reconnecting…'):t(res.error);
@@ -40,6 +102,7 @@ async function join(input) {
   clearTimeout(reconnectTimer);connectionNotice.textContent='';setConnected(true);
   joined=true; memoryToken=res.resumeToken; try{localStorage.setItem(resumeKey,res.resumeToken);}catch{ message(t('Resume is available while this page stays open. This browser cannot save the resume link across reloads.')); }
   els.joinError.hidden=true; els.meName.textContent=res.view.name;
+  attempt=res.studentId; renderedTest=false;
   showView(res.view); await visibility();
 }
 async function initializeStudentLanguage() {
@@ -77,6 +140,11 @@ function setConnected(ok) { for (const el of [els.connDot,els.testConnDot]) { el
 els.form.onsubmit=async e=> { e.preventDefault(); const b=els.form.querySelector('button'); b.disabled=true; try { await join({name:els.nameInput.value.trim(),number:$('number-input').value.trim()}); } finally { b.disabled=false; } };
 let deliveryRenderKey='';
 function showView(view) {
+  if(recovering && (view.flow?.index!==currentView?.flow?.index || view.result || view.failed || view.phase!=='running' || renderedTest===false)){
+    $('draft-conflict').close();
+    recovering=false;
+    renderedTest=false;
+  }
   if(window.examioLanguage.current!==(view.language==='ko'?'ko':'en'))applyStudentLanguage(view.language);
   const nextKey=JSON.stringify([view.flow?.index,view.flow?.locked,view.flow?.lockedIds,view.flow?.readyToSubmit,view.flow?.feedback]);if(nextKey!==deliveryRenderKey){renderedTest=false;deliveryRenderKey=nextKey;}
   const previousExtension=currentView?.extensionVersion;currentView=view;
@@ -111,8 +179,12 @@ function showView(view) {
   if(view.result) {
     els.testSection.hidden=false; els.testDone.hidden=false; els.testActions.hidden=true; els.testQuestions.replaceChildren();
     els.testTitle.textContent=t('Test submitted'); els.doneScore.textContent=view.result.pending&&!view.result.failed?t('Your answers are submitted. Grading…'):view.result.hidden?t('Your test was submitted. Your professor will share the results.'):t('Your score: {score} / {total} · {percentage}%',view.result)+(view.result.failed?' · '+t('FAIL'):'');
+    $('submission-receipt').textContent = view.receiptId
+      ? t(view.autoSubmitted ? 'Automatically submitted. Receipt' : 'Submission receipt') + ' · ' + view.receiptId : '';
     renderCorrections(view.corrections);
-    $('test-timer').hidden=true;$('time-notice').textContent='';try{localStorage.removeItem(draftKey);}catch{} return;
+    if(view.autoSubmitted)
+      message('Time or session ended. Only answers received by the server were included.');
+    $('test-timer').hidden=true;$('time-notice').textContent='';forgetDraft(); return;
   }
   if(view.phase==='ended') { try{localStorage.removeItem(calculatorKey);}catch{} message(t('Your professor ended the session.')); els.joinSection.hidden=false; els.form.querySelector('button').disabled=true; return; }
   if(view.mode==='calculator') { els.calcSection.hidden=false; return; }
@@ -122,7 +194,7 @@ function showView(view) {
 
   if(view.test && !renderedTest) {
     renderedTest=true; testAnswers={...view.draft};
-    try { const local=JSON.parse(localStorage.getItem(draftKey)||'{}'); for(const q of view.test.questions) if(!view.flow?.lockedIds?.includes(q.id)&&(['blank','short'].includes(q.type) ? typeof local[q.id]==='string' && local[q.id].length<=(q.type==='short'?2000:300) : q.options.some(o=>o.id===local[q.id]))) testAnswers[q.id]=local[q.id]; } catch {}
+    restoreDraft(view);
     renderTestQuestions(view.test.questions);renderDeliveryControls(view);
   }
 }
@@ -180,7 +252,11 @@ function renderTestQuestions(questions) {
 async function commitQuestion(questionId,button){
  if(securityGuard.blocked())return;
  if(!testAnswers[questionId]?.trim()){message(t('Enter an answer before continuing'));return;}
- clearTimeout(draftTimer);button.disabled=true;const response=await emit('student:answer',{questionId,answer:testAnswers[questionId]});if(response.view)showView(response.view);if(!response.ok){message(response.error);button.disabled=false;}
+ clearTimeout(draftTimer);button.disabled=true;const response=await emit('student:answer',{questionId,answer:testAnswers[questionId],revision,afterSave:draftInFlight?saveId:undefined});
+ if(response.conflict)renderedTest=false;
+ if(response.ok && !currentView?.result){revision=response.view.draftRevision;if(pending)remember();}
+ if(response.view)showView(response.view);
+ if(!response.ok && !response.conflict){message(response.error);button.disabled=false;}
 }
 function renderDeliveryControls(view){
  const flow=view.flow;if(!flow||flow.type==='free'){els.testSubmitBtn.hidden=false;return;}
@@ -196,11 +272,24 @@ function renderDeliveryControls(view){
 let lastAnsweredQuestion=null;
 async function uploadDraft() {
   if(!joined || currentView?.failed || currentView?.result || currentView?.phase!=='running' || currentView?.mode!=='test') return;
-  if(!socket.connected)return;
-  const version=updateVersion;const res=await emit('student:draft',{answers:testAnswers,questionId:lastAnsweredQuestion});
+  if(recovering || !socket.connected || draftInFlight || submitting || savedVersion===updateVersion)return;
+  draftInFlight=true;
+  const version=updateVersion, connection=connectionVersion;
+  saveId=newId();
+  const res=await emit('student:draft',{compact:true,revision,saveId,answers:{...testAnswers},questionId:lastAnsweredQuestion});
+  draftInFlight=false;
   if(currentView?.result||currentView?.terminal)return;
-  if(!res.ok && version===updateVersion) message(res.timedOut?t('Answers are saved on this device. Waiting to sync…'):res.error);
-  else if(res.ok && version===updateVersion && !currentView?.failed) message(t('Answers saved.'));
+  if(connection!==connectionVersion || version<savedVersion)return;
+  if(res.conflict){renderedTest=false;showView(res.view);return;}
+  if(res.ok){
+    revision=res.revision;
+    savedVersion=version;
+    if(version===updateVersion && !finalId)forgetDraft();
+    else remember();
+  }
+  if(res.closed && res.view) showView(res.view);
+  if(!res.ok && version===updateVersion) message(res.timedOut && localSaved?t('Answers are saved on this device. Waiting to sync…'):res.error);
+  else if(res.ok && version===updateVersion && !currentView?.failed) message('Answers saved on the server.','saved');
 }
 els.testSubmitBtn.onclick=()=> {
  if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
@@ -212,9 +301,17 @@ $('submit-review').onclick=()=> $('submit-dialog').close();
 $('submit-confirm').onclick=async()=>{
  if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
  submitting=true;els.testSubmitBtn.disabled=true;$('submit-confirm').disabled=true;clearTimeout(draftTimer);
- const res=await emit('student:submit',{answers:testAnswers});
+ finalId ||= newId();
+ remember();
+ const payload={answers:{...testAnswers},requestId:finalId,revision,afterSave:draftInFlight?saveId:undefined};
+ let res=await emit('student:submit',payload);
+ if(res.timedOut && socket.connected && !currentView?.result) res=await emit('student:submit',payload);
+ if(currentView?.result) res={ok:currentView.submissionRequestId===payload.requestId,view:currentView};
  submitting=false;els.testSubmitBtn.disabled=false;$('submit-confirm').disabled=false;
- if(res.ok){$('submit-dialog').close();message('');showView(res.view);}else{if(res.view)showView(res.view);message(res.error);}
+ $('submit-dialog').close();
+ if(res.conflict)renderedTest=false;
+ if(res.view)showView(res.view);
+ if(!res.ok && !res.conflict && !currentView?.result)message(res.error);
 };
 let timerSnapshot=null,extensionNoticeUntil=0,timerSyncing=false;
 function updateTimer(){
@@ -230,7 +327,8 @@ setInterval(updateTimer,250);
 async function visibility() { if(!joined || currentView?.result || currentView?.phase==='ended' || !socket.connected) return; const res=await emit('student:visibility',{visible:!document.hidden}); if(res.view)showView(res.view);if(!res.ok && !res.timedOut && !currentView?.terminal) message(res.error); }
 document.addEventListener('visibilitychange',visibility);
 window.addEventListener('pagehide',()=> { if(joined && !currentView?.result && currentView?.phase!=='ended') socket.emit('student:visibility',{visible:false},()=>{}); });
-setInterval(()=> { if(joined&&!currentView?.terminal) { visibility(); if(currentView?.mode==='test' && !currentView?.result) uploadDraft(); } },3000);
+setInterval(visibility, 30000);
+setInterval(uploadDraft, 3000);
 if(!sessionId) { showJoinError('Scan your professor’s QR code to join.');els.form.querySelector('button').disabled=true; }
 // --- Calculator ---
 

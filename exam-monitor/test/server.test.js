@@ -45,6 +45,34 @@ test('HTTP/socket exam flow enforces ownership, recovers after restart, sanitize
     assert.equal((await request('/api/tests','POST',{...saved.body,id:undefined,folderId:folder.body.id},'bob')).status,404);
     const copy=await request('/api/tests/'+saved.body.id+'/copy','POST',{title:'Independent copy'});assert.equal(copy.status,200);assert.notEqual(copy.body.id,saved.body.id);assert.equal((await request('/api/tests/'+saved.body.id+'/copy','POST',{},'bob')).status,404);await request('/api/tests/'+copy.body.id,'DELETE');
     assert.equal((await request('/api/folders/'+folder.body.id,'PATCH',{name:'Economics sections'})).body.name,'Economics sections');assert.equal((await request('/api/folders/'+folder.body.id,'DELETE',undefined,'bob')).status,404);
+    const trial=(await request('/api/sessions','POST',{testId:saved.body.id,durationMinutes:1})).body;
+    const receivers=await Promise.all([socket(),socket()]);
+    for(const [i,c] of receivers.entries()) {
+      await emit(c,'student:join',{sessionId:trial.id,name:'Trial '+i,number:String(800+i)});
+    }
+    await request('/api/sessions/'+trial.id+'/start','POST',{});
+    const payload={answers:{q:'a'},requestId:'synthetic-attempt-1'};
+    const draftAck=await emit(receivers[0],'student:draft',{answers:{q:'b'},compact:true,revision:0});
+    assert.equal(draftAck.revision,1);
+    for(const event of ['student:draft','student:answer','student:submit']){
+      const stale=await emit(receivers[0],event,{...payload,revision:0,compact:true});
+      assert.equal(stale.conflict,true);
+      assert.equal(stale.view.draft.q,'b');
+    }
+    payload.revision=1;
+    const accepted=await emit(receivers[0],'student:submit',payload);
+    assert.ok(accepted.view.receiptId);
+    await store.mutate(trial.id,s=>{s.deadlineAt=Date.now()-1;});
+    const late=await emit(receivers[1],'student:submit',payload);
+    assert.equal(late.ok,false);
+    assert.equal(late.closed,true);
+    assert.equal(late.view.autoSubmitted,true);
+    assert.notEqual(accepted.view.receiptId,late.view.receiptId);
+    const retry=await emit(receivers[0],'student:submit',payload);
+    assert.equal(retry.ok,true);
+    assert.equal(retry.view.receiptId,accepted.view.receiptId);
+    assert.equal((await emit(receivers[0],'student:submit',{...payload,answers:{}})).ok,false);
+    await request('/api/sessions/'+trial.id,'DELETE');
     const timed=await request('/api/sessions','POST',{testId:saved.body.id,durationMinutes:1,showScores:false,shuffleAnswers:true});assert.equal(timed.body.durationMinutes,1);const timedSocket=await socket();const timedJoin=await emit(timedSocket,'student:join',{sessionId:timed.body.id,name:'Timed',number:'123',deviceHints:{platform:'MacIntel',maxTouchPoints:5}});assert.equal((await request('/api/sessions/'+timed.body.id)).body.students[0].deviceType,'iPad');await request('/api/sessions/'+timed.body.id+'/start','POST',{});await emit(timedSocket,'student:draft',{answers:{q:'a'},questionId:'q'});const before=(await store.getSession(timed.body.id)).deadlineAt;assert.equal((await request('/api/sessions/'+timed.body.id+'/extend','POST',{})).body.deadlineAt,before+60000);await store.mutate(timed.body.id,s=>s.deadlineAt=Date.now()-1);await running.tick();const timedResume=await emit(timedSocket,'student:join',{sessionId:timed.body.id,resumeToken:timedJoin.resumeToken});assert.equal(timedResume.view.result.hidden,true);assert.equal((await request('/api/sessions/'+timed.body.id)).body.students[0].deviceType,'iPad');assert.equal(timedResume.view.result.score,undefined);assert.equal((await request('/api/sessions/'+timed.body.id)).body.students[0].result.percentage,100);assert.equal((await request('/api/sessions/'+timed.body.id+'/extend','POST',{})).status,409);await request('/api/sessions/'+timed.body.id,'DELETE');
     const calc = await request('/api/sessions', 'POST', { mode: 'calculator' });
     assert.equal((await request(`/api/sessions/${calc.body.id}/export`)).status, 400);

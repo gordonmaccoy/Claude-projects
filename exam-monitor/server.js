@@ -79,13 +79,20 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   const sent = new Map();
   const studentWireView=(s,st)=>({...exam.studentView(s,st),serverNow:Date.now()});
   function changed(room, event, view,stampClock=false) {
-    const value = JSON.stringify(view);
+    if (!io.of('/').adapter.rooms.has(room)) return;
+    const value = JSON.stringify(view.phase==='running' ? {...view, remainingMs:undefined} : view);
     if (sent.get(room) !== value) { sent.set(room, value); io.to(room).emit(event,stampClock?{...view,serverNow:Date.now()}:view); }
   }
+  const delivered = new WeakSet();
+  const targets = new WeakMap();
+  io.of('/').adapter.on('delete-room', room => sent.delete(room));
   async function broadcast(s) {
+    if (delivered.has(s)) return;
+    delivered.add(s);
     changed(`professor:${s.id}`, 'professor:update', exam.privateView(s),true);
     changed(`display:${s.id}`, 'display:update', exam.publicView(s),true);
-    for (const st of s.students) changed(`student:${s.id}:${st.id}`, 'student:update', exam.studentView(s, st),true);
+    const audience = targets.get(s);
+    for (const st of s.students) if (!audience || audience.has(st.id)) changed(`student:${s.id}:${st.id}`, 'student:update', exam.studentView(s, st),true);
   }
   const grader=require('./grading-worker').createGradingWorker({store,grade:(...args)=>require('./ai-usage').withAIUsage(store,()=>gradeShortAnswer(...args)),broadcast});
   const queueGrading=s=>{if(s.gradingPending)void grader.process(s.id).catch(()=>console.error('Short-answer grading retry delayed'));};
@@ -271,7 +278,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   api.get('/sessions/:id/export', wrap(async (req, res) => {
     const original = await owned(req.params.id, req.user);
     if (original.mode !== 'test') return res.status(400).json({ error: 'Calculator sessions have no test scores to export.' });
-    const { session } = await store.mutate(req.params.id, s => exam.sweep(s));
+    const { session } = await store.mutate(req.params.id, (s, at) => exam.sweep(s, at));
     const selected=require('./export-selection').selectExportStudents(session,req.query.studentIds);
     const detail=req.query.detail==='1',pdf=req.query.format==='pdf',full=req.query.report==='full';
     if(req.query.report && !['full','summary','detailed'].includes(req.query.report))return res.status(400).json({error:'Choose a valid report type.'});
@@ -344,54 +351,90 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       return { view: {...exam.publicView(s),serverNow:Date.now()}, joinUrl, qrDataUrl: await QRCode.toDataURL(joinUrl, { width: 600, margin: 2 }) };
     });
     on('student:join', async input => {
-      const { session, result } = await store.mutate(input.sessionId, s => {
-        exam.sweep(s);
+      const { session, result } = await store.mutate(input.sessionId, (s, at) => {
+        exam.sweep(s, at);
+        targets.set(s, null);
         let result;try{result=exam.join(s,input);}catch(e){return {joinError:e.message};}
         const student=exam.student(s,result.studentId);
         student.connectionId=socket.id;
         if(s.phase!=='ended'&&!student.submission&&!student.completedAt)student.deviceType=deviceType(socket.handshake.headers['user-agent'],input.deviceHints);
         return result;
-      });
+      }, false, true);
       if(result.joinError){await broadcast(session);throw new Error(result.joinError);}
       // A socket can only speak for its most recently authenticated enrollment.
       for (const room of socket.rooms) if (room.startsWith('student:')) socket.leave(room);
-      socket.data.student = { sessionId: session.id, studentId: result.studentId };
+      socket.data.student = { sessionId: session.id, studentId: result.studentId, revisioned: input.revisioned === true };
       socket.join(`student:${session.id}:${result.studentId}`);
       await broadcast(session);
       return { ...result, view: studentWireView(session, exam.student(session, result.studentId)) };
     });
-    async function studentMutation(fn, allowLocked=false) {
+    async function studentMutation(fn, allowLocked=false, finalRequest=null, compact=false, write=null) {
       const identity = socket.data.student;
       if (!identity) throw new Error('Invalid student session');
-      const { session, result } = await store.mutate(identity.sessionId, s => {
+      const { session, result } = await store.mutate(identity.sessionId, (s, now=Date.now()) => {
         if (exam.student(s, identity.studentId).connectionId !== socket.id) throw new Error('Invalid student connection; resume this page');
-        // One row-locked operation has one decision time, including nested rules.
-        const now=Date.now();
-        exam.sweep(s,now);
-        if(s.phase==='ended')return {closed:true};
+        const prior = exam.student(s, identity.studentId).submission;
+        if (prior && finalRequest?.id && prior.requestId === finalRequest.id) {
+          if (prior.requestHash !== finalRequest.hash) throw Error('Invalid retry: answers changed');
+          return {replayed:true};
+        }
+        // A sweep may affect other students. Otherwise only the writers
+        // need their private views rebuilt for this committed batch.
+        if (exam.sweep(s,now)) targets.set(s,null);
+        if (!targets.has(s)) targets.set(s,new Set());
+        targets.get(s)?.add(identity.studentId);
+        if(s.phase==='ended')return {closed:!allowLocked};
         if(exam.student(s,identity.studentId).submission?.professorFinalized)return {blocked:true};
         if(!allowLocked && exam.isFailed(exam.student(s,identity.studentId))) return {blocked:true};
-        return fn(s, identity.studentId,now);
-      });
+        if (!write) return fn(s, identity.studentId,now);
+        const st = exam.student(s, identity.studentId);
+        const revision = st.draftRevision || 0;
+        // A confirmed submit can follow our own save before its acknowledgement arrives.
+        const followsSave = write.afterSave && write.afterSave === st.lastSaveId && write.revision + 1 === revision;
+        if ((identity.revisioned || write.revision !== undefined) && write.revision !== revision && !followsSave)
+          return {conflict:true};
+        const before = write.draft && st.draft;
+        const result = fn(s, identity.studentId,now);
+        if (write.draft && require('node:util').isDeepStrictEqual(before,st.draft))
+          return {revision};
+        if (!st.submission) {
+          st.draftRevision = revision + 1;
+          st.lastSaveId = typeof write.saveId === 'string' && write.saveId.length <= 64 ? write.saveId : null;
+          return {revision:st.draftRevision};
+        }
+        return result;
+      }, false, true);
       await broadcast(session);queueGrading(session);
-      return { ...(result?.blocked ? {ok:false,error:'Call professor: activity is locked'} : {}), view: studentWireView(session, exam.student(session, identity.studentId)) };
+      if(result?.conflict) return {ok:false, conflict:true, view:studentWireView(session,exam.student(session,identity.studentId))};
+      if(compact && !result?.blocked && !result?.closed) return {saved:true,revision:result.revision};
+      return { ...(result?.closed ? {ok:false,closed:true,error:'Test ended. Your latest changes were not accepted.'} : {}), ...(result?.blocked ? {ok:false,error:'Call professor: activity is locked'} : {}), view: studentWireView(session, exam.student(session, identity.studentId)) };
     }
     on('student:sync',()=>studentMutation(()=>null,true));
     on('student:visibility', ({ visible }) => studentMutation((s, id, now) => exam.visibility(s, id, visible,now),true));
     on('student:security', ({type}) => studentMutation((s,id,now)=>exam.securityEvent(s,id,type,now),true));
     on('student:progress',({questionId})=>studentMutation((s,id)=>exam.progress(s,id,questionId)));
-    on('student:draft', ({ answers,questionId }) => studentMutation((s, id) => {
+    on('student:draft', ({ answers,questionId,compact,revision,saveId }) => studentMutation((s, id) => {
       if (s.phase !== 'running') throw new Error('Test is not running');
       const st = exam.student(s, id);
       if (st.submission) throw new Error('Student already submitted');
       exam.saveDraft(s,id,answers);
       if(questionId && st.draft[questionId]?.trim())exam.progress(s,id,questionId);
       else if(st.progressQuestionId && !st.draft[st.progressQuestionId]?.trim())st.progressQuestionId=null;
-    }));
-    on('student:answer',({questionId,answer})=>studentMutation((s,id,now)=>exam.answerQuestion(s,id,questionId,answer,now)));
+    },false,null,compact===true,{revision,saveId,draft:true}));
+    on('student:answer',({questionId,answer,revision,afterSave})=>studentMutation((s,id,now)=>exam.answerQuestion(s,id,questionId,answer,now),false,null,false,{revision,afterSave}));
     on('student:next-question',({questionId})=>studentMutation((s,id)=>exam.nextQuestion(s,id,questionId)));
     on('student:complete-calculator',()=>studentMutation((s,id,now)=>exam.completeCalculator(s,id,now)));
-    on('student:submit', ({ answers }) => studentMutation((s, id, now) => exam.submit(s, id, answers,now)));
+    on('student:submit', ({ answers, requestId, revision, afterSave }) => {
+      if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)))
+        throw Error('Invalid submission ID');
+      const request = requestId && {
+        id: requestId, hash: require('node:crypto').createHash('sha256').update(JSON.stringify(answers ?? null)).digest('hex')
+      };
+      return studentMutation((s, id, now) => {
+        exam.submit(s, id, answers, now);
+        if (request) Object.assign(exam.student(s, id).submission, {requestId, requestHash:request.hash});
+      }, false, request, false, {revision,afterSave});
+    });
     // Connection loss alone is not student activity and does not change monitoring status.
 
   });
@@ -411,7 +454,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       }
       void grader.tick().catch(()=>console.error('Short-answer grading recovery delayed'));
       for (const s of await store.activeSessions()) {
-        const { session } = await store.mutate(s.id, draft => exam.sweep(draft));
+        const { session } = await store.mutate(s.id, (draft, at) => exam.sweep(draft, at));
         await broadcast(session);
       }
     } catch (error) { console.error('Monitoring storage unavailable:', error.message); }
@@ -440,7 +483,10 @@ async function main() {
     throw new Error('Use Railway Development or explicitly enable the separate Public release.');
   }
   if (!config.url || !config.key) console.warn('Professor sign-in disabled: configure Development Supabase Auth.');
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10, connectionTimeoutMillis: 10000 });
+  const database = environment === 'development'
+    ? require('./development-database').developmentDatabase(process.env)
+    : { connectionString: process.env.DATABASE_URL };
+  const pool = new Pool({ ...database, max: 10, connectionTimeoutMillis: 10000 });
   const store = createStore(pool); await store.init();
   const runtime = createApp({ store, config, verifyUser: createVerifier(config) });
   runtime.server.listen(process.env.PORT || 3100, () => console.log('Examio server started'));

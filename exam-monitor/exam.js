@@ -102,15 +102,16 @@ function sweep(s, now = Date.now()) {
   let changed = false;
   if (s.phase !== 'running') return false;
   const cutoff=s.deadlineAt && now>=s.deadlineAt?s.deadlineAt:now;
+  const {inactivityFail} = effectiveSecurity(s);
   for (const st of s.students) {
-    if (effectiveSecurity(s).inactivityFail && !st.completedAt && !st.submission && !isFailed(st) && st.hiddenSince !== null && cutoff - st.hiddenSince > 5000) {
+    if (inactivityFail && !st.completedAt && !st.submission && !isFailed(st) && st.hiddenSince !== null && cutoff - st.hiddenSince > 5000) {
       st.failedAt = cutoff; st.overrideAt = null;
       st.events.push({ type: 'fail', at: cutoff, hiddenSince: st.hiddenSince });
       changed = true;
     }
   }
   if(s.deadlineAt && now>=s.deadlineAt){
-    for(const st of s.students)if(!st.submission){const answers=validateAnswers(s,st.draft||{});st.submission={answers,originalScore:scoreAnswers(s.test,answers),submittedAt:s.deadlineAt,autoSubmitted:true};st.draft={};if(effectiveSecurity(s).enabled)st.events.push({type:'time-expired',at:s.deadlineAt});}
+    for(const st of s.students)if(!st.submission){const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:s.deadlineAt,autoSubmitted:true};st.draft={};if(effectiveSecurity(s).enabled)st.events.push({type:'time-expired',at:s.deadlineAt});}
     s.phase='ended';s.endedAt=s.deadlineAt;grading.prepare(s);changed=true;
   }
   return changed;
@@ -149,7 +150,8 @@ function visibility(s, id, visible, now = Date.now()) {
   const security=effectiveSecurity(s);
   const wasVisible = st.visible;
   if (s.phase==='running'&&!isFailed(st)&&security.tabVisibility&&st.visible !== visible)recordMonitoring(st,{type:visible?'visible':'hidden',at:now});
-  st.visible = visible; st.lastSeen = now;
+  if (st.visible !== visible) st.lastSeen = now;
+  st.visible = visible;
   if(isFailed(st)){st.hiddenSince=null;return;}
   if (visible) st.hiddenSince = null;
   else if (s.phase === 'running' && security.inactivityFail && st.hiddenSince === null && wasVisible) st.hiddenSince = now;
@@ -232,11 +234,11 @@ function submit(s, id, answers, now = Date.now()) {
   if(delivery.sequential(s)&&!delivery.flow(s,st).readyToSubmit)throw Error('Complete the questions before submitting');
   sweep(s, now);
   if (isFailed(st)) throw new Error('Call professor: activity is locked');
-  st.submission = { answers: valid, originalScore: scoreAnswers(s.test, valid), submittedAt: now };
+  st.submission = { receiptId:token(), answers: valid, originalScore: scoreAnswers(s.test, valid), submittedAt: now };
   st.draft = {};grading.prepare(s);
   return result(s, st);
 }
-function end(s,now=Date.now()){sweep(s,now);for(const st of s.students){if(st.submission)continue;const answers=validateAnswers(s,st.draft||{});st.submission={answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,autoSubmitted:true};st.draft={};}s.phase='ended';s.endedAt=now;grading.prepare(s);}
+function end(s,now=Date.now()){sweep(s,now);for(const st of s.students){if(st.submission)continue;const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,autoSubmitted:true};st.draft={};}s.phase='ended';s.endedAt=now;grading.prepare(s);}
 function progress(s,id,questionId) {
  const st=student(s,id);
  if(s.mode!=='test'||s.phase!=='running'||st.submission||isFailed(st))throw new Error('Invalid progress state');
@@ -249,7 +251,7 @@ function finalizeFail(s,id,professorId,reason,now=Date.now()) {
  if(s.mode!=='test'||!isFailed(st)||st.submission)throw new Error('Invalid failed test enrollment');
  if(typeof reason!=='string'||!reason.trim()||reason.length>500)throw new Error('Reason required (maximum 500 characters)');
  const answers=validateAnswers(s,st.draft||{});
- st.submission={answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,professorFinalized:true};st.draft={};
+ st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,professorFinalized:true};st.draft={};
  grading.prepare(s);st.events.push({type:'fail-submitted',at:now,professorId,reason:reason.trim()});
 }
 function override(s, id, professorId, reason, now = Date.now()) {
@@ -285,6 +287,8 @@ function studentView(s, st) {
     test: s.test && s.phase === 'running' && !st.submission ? { title: s.resultTitle || s.test.title,
       questions: delivery.visibleQuestions(s,st).map(id=>s.test.questions.find(q=>q.id===id)).map(q => ({ id: q.id, type:q.type || 'mc', points:q.points??1,text: q.text, ...(q.image?{image:q.image}:{}), ...(grading.textQuestion(q) ? {} : {options:st.optionOrder?.[q.id]?st.optionOrder[q.id].map(id=>q.options.find(o=>o.id===id)):q.options}) })) } : null,
     ...(final && !final.failed && s.showCorrections===true?{corrections:incorrectAnswers(s,st)}:{}),
+    draftRevision: st.draftRevision || 0, submissionRequestId: st.submission?.requestId,
+    receiptId: st.submission?.receiptId, autoSubmitted: !!st.submission?.autoSubmitted,
     draft: st.submission ? {} : st.draft, result:final && s.showScores===false?{hidden:true,failed:final.failed,submittedAt:final.submittedAt}:final };
 }
 module.exports = { ...delivery,validateTest, newSession, join, student, start, sweep, visibility, submit, override,
