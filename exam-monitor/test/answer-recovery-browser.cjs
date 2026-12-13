@@ -24,6 +24,7 @@ const {chromium}=req("playwright"),{PGlite}=req("@electric-sql/pglite"),exam=req
  await p.fill("#number-input","001");await p.fill("#name-input","Sample Learner");await p.check("#integrity-agreement");await p.getByRole("button",{name:"Join",exact:true}).click();
  await p.waitForSelector("#waiting-section");await store.mutate(session.id,s=>exam.start(s));await p.reload();await p.waitForSelector(".tq-option");
  await p.locator(".tq-option").first().click();await p.waitForTimeout(900);
+ assert.equal(await p.isVisible('#clear-attempt'),false);
  const answer=async()=> (await store.getSession(session.id)).students[0].draft.q;
  log("initial saved",await answer());
  const snapshot=await ctx.storageState();await p.close();
@@ -56,6 +57,14 @@ const {chromium}=req("playwright"),{PGlite}=req("@electric-sql/pglite"),exam=req
  assert.ok((await review.textContent('#submission-receipt')));const final=(await store.getSession(session.id)).students[0].submission;
  assert.equal(final.answers.q,'b');
  assert.ok((await review.textContent('#submission-receipt')).includes(final.receiptId));
+ await review.evaluate(()=>localStorage.setItem('onscreen-resume-other','untouched'));
+ review.once('dialog',d=>d.accept());
+ await review.click('#clear-attempt');
+ await review.waitForURL(base+'/');
+ assert.equal(await review.evaluate(id=>localStorage.getItem('onscreen-resume-'+id),session.id),null);
+ assert.equal(await review.evaluate(()=>localStorage.getItem('onscreen-resume-other')),'untouched');
+ assert.equal((await store.getSession(session.id)).students[0].submission.receiptId,final.receiptId);
+ log('Shared device cleanup passed');
  log('Offline recovery, conflict resolution and matching receipt passed');
  await ctx.close();
  }finally{await browser.close();await app.close();await db.close()}

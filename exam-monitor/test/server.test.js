@@ -51,6 +51,12 @@ test('HTTP/socket exam flow enforces ownership, recovers after restart, sanitize
       await emit(c,'student:join',{sessionId:trial.id,name:'Trial '+i,number:String(800+i)});
     }
     await request('/api/sessions/'+trial.id+'/start','POST',{});
+    const previous=await socket();
+    const entry=await emit(previous,'student:join',{sessionId:trial.id,name:'Room check',number:'9999'});
+    const replacement=await socket();
+    assert.ok((await emit(replacement,'student:join',{sessionId:trial.id,resumeToken:entry.resumeToken})).ok);
+    const audience=running.io.sockets.adapter.rooms.get('student:'+trial.id+':'+entry.studentId);
+    assert.deepEqual([...audience],[replacement.id]);
     const payload={answers:{q:'a'},requestId:'synthetic-attempt-1'};
     const draftAck=await emit(receivers[0],'student:draft',{answers:{q:'b'},compact:true,revision:0});
     assert.equal(draftAck.revision,1);

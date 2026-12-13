@@ -1,3 +1,4 @@
+const {allowOrigin,examError,refreshWatch}=require('./exam-privacy');
 const express = require('express');
 const http = require('node:http');
 const path = require('node:path');
@@ -22,12 +23,17 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   const exportMailer=createExportMailer(exportEmailOptions);
   const app = express();
   const server = http.createServer(app);
-  const io = new Server(server, { maxHttpBufferSize: 1024 * 1024, cors: { origin: config.origin || false } });
+  const io = new Server(server, { maxHttpBufferSize: 1024 * 1024, cors: { origin: config.origin || false },
+    allowRequest: (req,done)=>done(null,allowOrigin(config,req.headers.origin)) });
   app.disable('x-powered-by');
   app.use((req, res, next) => {
+    res.set('Content-Security-Policy', "frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
+    res.set('X-Frame-Options','SAMEORIGIN');
     res.set('Referrer-Policy', 'no-referrer');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cache-Control', 'no-store');
+    if (!['GET','HEAD','OPTIONS'].includes(req.method) && !allowOrigin(config,req.headers.origin))
+      return res.status(403).json({error:'Open Examio on its configured site.'});
     next();
   });
   app.use(express.json({ limit: '1mb' }));
@@ -270,7 +276,12 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     });
     await broadcast(session);queueGrading(session);
     if(action==='finalize-fail') {
-      for(const client of io.sockets.sockets.values())if(client.data.student?.sessionId===session.id && client.data.student.studentId===req.body.studentId){client.emit('student:finished',studentWireView(session,exam.student(session,req.body.studentId)));client.disconnect(true);}
+      const student=exam.student(session,req.body.studentId);
+      const client=io.sockets.sockets.get(student.connectionId);
+      if(client?.rooms.has('student:'+session.id+':'+student.id)){
+        client.emit('student:finished',studentWireView(session,student));
+        client.disconnect(true);
+      }
     }
     res.json(await decorate(session, req));
   }));
@@ -318,7 +329,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       if(['LIMIT_FILE_COUNT','LIMIT_UNEXPECTED_FILE'].includes(error.code))return res.status(400).json({error:'Choose one PDF or DOCX file using the upload field.'});
       return res.status(400).json({error:'The upload could not be read. Reselect the PDF or DOCX file and try again.'});
     }
-    console.error('Request failed:', error.message);
+    console.error('Request failed', req.method, Number(error.status)||400);
     res.status(error.status || 400).json({ error: error.status === 404 ? 'Session not found' : 'Unable to complete request. Check connection and retry.' });
   });
 
@@ -330,7 +341,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         if (inFlight >= 8) return ack({ ok: false, error: 'Too many pending requests' });
         inFlight++;
         try { ack({ ok: true, ...await handler(data || {}) }); }
-        catch (error) { ack({ ok: false, error: /not found|Invalid|already|ended|required|not running|full|waiting|many/.test(error.message) ? error.message : 'Storage unavailable. Retry shortly.' }); }
+        catch (error) { ack({ ok: false, error: examError(error) }); }
         finally { inFlight--; }
       });
     }
@@ -346,6 +357,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     on('display:watch', async ({ sessionId, token }) => {
       const s = await store.getSession(sessionId);
       if (!s || typeof token !== 'string' || s.displayToken !== token) throw new Error('Invalid display link');
+      for (const room of socket.rooms) if(room.startsWith('display:')) socket.leave(room);
       socket.join(`display:${sessionId}`);
       const joinUrl = `${config.origin || `http://${socket.handshake.headers.host}`}/student.html?session=${s.id}`;
       return { view: {...exam.publicView(s),serverNow:Date.now()}, joinUrl, qrDataUrl: await QRCode.toDataURL(joinUrl, { width: 600, margin: 2 }) };
@@ -361,10 +373,15 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         return result;
       }, false, true);
       if(result.joinError){await broadcast(session);throw new Error(result.joinError);}
+      const room = 'student:' + session.id + ':' + result.studentId;
+      const enrollment = exam.student(session,result.studentId);
+      if (enrollment.connectionId !== socket.id) throw Error('Invalid student connection; resume this page');
       // A socket can only speak for its most recently authenticated enrollment.
       for (const room of socket.rooms) if (room.startsWith('student:')) socket.leave(room);
       socket.data.student = { sessionId: session.id, studentId: result.studentId, revisioned: input.revisioned === true };
-      socket.join(`student:${session.id}:${result.studentId}`);
+      // Only the connection holding the current attempt receives private updates.
+      socket.to(room).socketsLeave(room);
+      socket.join(room);
       await broadcast(session);
       return { ...result, view: studentWireView(session, exam.student(session, result.studentId)) };
     });
@@ -443,26 +460,21 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     if (sweeping) return;
     sweeping = true;
     try {
+      // An identity provider outage must not block deadline processing.
       for (const socket of io.sockets.sockets.values()) {
-        const p = socket.data.professor;
-        if(p?.user&&(await store.accountState(p.user.id)!=='active'||(store.isAccountBanned&&await store.isAccountBanned(p.user)))){socket.leave(`professor:${p.sessionId}`);delete socket.data.professor;socket.emit('auth:expired');continue;}
-        if (p && Date.now() - p.verifiedAt > 60000) {
-          const user = await verifyUser(p.token);
-          if (!user || await store.accountState(user.id)!=='active' || (store.isAccountBanned&&await store.isAccountBanned(user))) { socket.leave(`professor:${p.sessionId}`); delete socket.data.professor; socket.emit('auth:expired'); }
-          else p.verifiedAt = Date.now();
-        }
+        if (socket.data.professor) void refreshWatch(socket,store,verifyUser);
       }
       void grader.tick().catch(()=>console.error('Short-answer grading recovery delayed'));
       for (const s of await store.activeSessions()) {
         const { session } = await store.mutate(s.id, (draft, at) => exam.sweep(draft, at));
         await broadcast(session);
       }
-    } catch (error) { console.error('Monitoring storage unavailable:', error.message); }
+    } catch (error) { console.error('Monitoring storage unavailable'); }
     finally { sweeping = false; }
   }
   const timer = sweepInterval ? setInterval(tick, sweepInterval) : null;
   let gameSweeping=false;
-  const gameTimer=sweepInterval?setInterval(async()=>{if(gameSweeping)return;gameSweeping=true;try{await gameController.tick();}catch(error){console.error('Game storage unavailable:',error.message);}finally{gameSweeping=false;}},sweepInterval):null;
+  const gameTimer=sweepInterval?setInterval(async()=>{if(gameSweeping)return;gameSweeping=true;try{await gameController.tick();}catch(error){console.error('Game storage unavailable');}finally{gameSweeping=false;}},sweepInterval):null;
   const purgeTrash=()=>store.purgeExpiredTrash().catch(()=>console.error('Trash cleanup failed'));
   const trashTimer=sweepInterval?setInterval(purgeTrash,60*60*1000):null;
   if(trashTimer) void purgeTrash();
@@ -492,5 +504,5 @@ async function main() {
   runtime.server.listen(process.env.PORT || 3100, () => console.log('Examio server started'));
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { await runtime.close(); await pool.end(); });
 }
-if (require.main === module) main().catch(error => { console.error('Startup failed:', error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error('Startup failed'); process.exitCode = 1; });
 module.exports = { createApp };

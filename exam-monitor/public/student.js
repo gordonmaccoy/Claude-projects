@@ -139,7 +139,36 @@ socket.on('disconnect',()=> {
 function setConnected(ok) { for (const el of [els.connDot,els.testConnDot]) { el.classList.toggle('offline',!ok); el.title=ok?t('Connected'):t('Disconnected'); } }
 els.form.onsubmit=async e=> { e.preventDefault(); const b=els.form.querySelector('button'); b.disabled=true; try { await join({name:els.nameInput.value.trim(),number:$('number-input').value.trim()}); } finally { b.disabled=false; } };
 let deliveryRenderKey='';
+// Never clear an in-progress attempt. The receipt remains with the professor.
+const clearAttempt=$('clear-attempt');
+clearAttempt.onclick=()=>{
+  if(!currentView?.receiptId && !currentView?.completed)return;
+  if(!window.confirm(t('Save your receipt first. This removes access from this browser. Your submitted work stays with your professor. Continue?')))return;
+  try {
+    if(localStorage.getItem(resumeKey)===memoryToken){
+      for(const key of [draftKey,calculatorKey,resumeKey])localStorage.removeItem(key);
+    }
+  } catch {
+    message('Could not clear browser storage. Close this page and clear site data on shared devices.');
+    return;
+  }
+  exitCompletedSession();
+};
+window.addEventListener('storage',event=>{
+  if(event.key===resumeKey && event.oldValue===memoryToken && event.newValue===null &&
+     (currentView?.receiptId || currentView?.completed))exitCompletedSession();
+});
+function exitCompletedSession(){
+  joined=false;
+  memoryToken=null;
+  clearTimeout(draftTimer);
+  clearTimeout(reconnectTimer);
+  socket.disconnect();
+  document.body.replaceChildren();
+  location.replace('/');
+}
 function showView(view) {
+  clearAttempt.hidden=!(view.completed || (view.result && view.receiptId));
   if(recovering && (view.flow?.index!==currentView?.flow?.index || view.result || view.failed || view.phase!=='running' || renderedTest===false)){
     $('draft-conflict').close();
     recovering=false;
