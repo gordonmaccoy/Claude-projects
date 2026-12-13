@@ -5,10 +5,10 @@
 const req=require('module').createRequire(process.cwd()+'/package.json'),hosted=process.env.EXAMIO_FIXTURE_SCHEMA,
  {io}=hosted?require('./fixture-client.cjs'):req('socket.io-client'),exam=req('./exam'),native=process.argv.includes('--postgres'),db=native?null:new (req('@electric-sql/pglite').PGlite)();
 let tail=Promise.resolve(),sql=[],wait=[],writes=0;
-let pg;
+let pg,slow={};
 async function connect(){if(pg){
   const start=performance.now(),c=await pg.pool.connect();wait.push(performance.now()-start);
-  return {release:()=>c.release(),query:async(...a)=>{const t=performance.now();const result=await c.query(...a);sql.push(performance.now()-t);if(a[0].startsWith('UPDATE onscreen_v2_sessions'))writes++;return result}};
+  return {release:()=>c.release(),query:async(...a)=>{const t=performance.now();const result=await c.query(...a);const duration=performance.now()-t;sql.push(duration);const verb=/^\s*(COMMIT|SELECT|INSERT|UPDATE|BEGIN|ROLLBACK)\b/i.exec(a[0])?.[1]||'other';if(duration>50)slow[verb]=Math.max(slow[verb]||0,Math.round(duration));if(a[0].startsWith('UPDATE onscreen_v2_sessions'))writes++;return result}};
 }let release,prev=tail,t=performance.now();tail=new Promise(r=>release=r);await prev;wait.push(performance.now()-t);return {release,query:async(...a)=>{let t=performance.now();let result=await db.query(...a);sql.push(performance.now()-t);if(a[0].startsWith('UPDATE onscreen_v2_sessions'))writes++;return result}}}
 const pool={connect,query:async(...a)=>{let c=await connect();try{return await c.query(...a)}finally{c.release()}}};
 const stats=a=>[.5,.95,.99].map(q=>+a.sort((a,b)=>a-b)[Math.ceil(q*a.length)-1]?.toFixed(2));
@@ -30,8 +30,8 @@ return {
   port:app.server.address().port,
   createSession:s=>store.createSession(s),
   getSession:id=>store.getSession(id),
-  reset(){sql=[];wait=[];writes=0;delay.reset()},
-  metrics(){return {sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576),loopMaxMs:Math.round(delay.max/1e6)}},
+  reset(){sql=[];wait=[];writes=0;slow={};delay.reset()},
+  metrics(){return {slow,sql:stats(sql),wait:stats(wait),writes,rss:Math.round(process.memoryUsage().rss/1048576),loopMaxMs:Math.round(delay.max/1e6)}},
   async close(){delay.disable();await app.close();await (pg||db).close()}
 };
 }

@@ -12,7 +12,7 @@ module.exports=async (pool,io)=>{
  const client=await pool.connect();
  try{
   if(!(await client.query('select pg_try_advisory_lock(175826340) as ok')).rows[0].ok)return;
-  for(const rooms of [1,5,15,25,50,75,100,150,150,150,150,150]){
+  for(const rooms of [1,5,5,5,15,25,50,75,100,150,150,150,150,150]){
    const before=memory('current');
    if(limit-before<(380+rooms*9)*1048576){log({rooms,stop:'memory',before});break}
    const state=(await client.query(`SELECT count(*) AS running,
@@ -47,6 +47,7 @@ module.exports=async (pool,io)=>{
     const verified=stdout.includes('verified '+rooms*20+' receipts across '+rooms+' rooms,');
     const pass=verified&&saves.length===6&&worst.ms[1]<500&&final[2]<2000&&observer<2000&&resume[1]<10000&&!errors;
     log({rooms,verified,pass,errors,peak,join:get('join').ms,start:get('start').ms,worst,final,resume,observer});
+    log({rooms,saves:saves.map(s=>[s.ms[1],s.slow])});
     if(!pass)break;
    }catch(error){
     const frames=[...(error.stderr||'').matchAll(/([a-zA-Z0-9_-]+\.c?js:\d+:\d+)/g)].slice(0,5).map(m=>m[1]);
