@@ -44,3 +44,12 @@
 .student .student-fullscreen{color:#fff;font-size:13px;font-weight:600;white-space:nowrap;margin-left:auto}
 
 .student{display:grid;grid-template-columns:12px minmax(0,1fr);column-gap:12px;row-gap:8px;align-content:center}.student .dot{grid-column:1;grid-row:1;align-self:center}.student .student-name{grid-column:2;min-width:0;overflow-wrap:anywhere}.student small,.student .student-fullscreen{grid-column:2;margin-left:0;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+.class-session-info>div:first-child{min-width:0;overflow-wrap:anywhere}
+.class-timing,#quiz-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.class-timing{margin-left:auto;justify-content:flex-end;gap:18px;flex-shrink:0;max-width:100%}
+#quiz-controls button{font:inherit;font-size:16px;font-weight:700;padding:10px 16px;border-radius:10px;min-height:44px;border:1px solid transparent;cursor:pointer;margin:0}
+#quiz-controls #quiz-toggle{background:#0758cb;color:white}
+#quiz-controls #quiz-end{background:#fff;color:#ad2525;border-color:#dfaaaa}
+#quiz-controls button:disabled{opacity:.55;cursor:wait}
+#quiz-controls button:hover:not(:disabled){filter:brightness(.93)}
+@media(max-width:820px){.class-session-info{flex-wrap:wrap}.class-timing{width:100%;justify-content:space-between}}

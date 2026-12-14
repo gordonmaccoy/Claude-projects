@@ -358,6 +358,26 @@ async function launchSession(payload) {
     await watch(); renderDashboard(); tab('launch'); await refresh();
   } finally { launching = false; }
 }
+// Only the display opened by this professor can request an authenticated action.
+window.addEventListener('message',async event=>{
+  const data=event.data;
+  if(event.origin!==location.origin || data?.type!=='quiz-control' || !popup ||
+     event.source!==popup || popup.closed || !event.ports[0])return;
+  const port=event.ports[0];
+  try {
+    const id=data.sessionId;
+    if(!account || popup.location.pathname!=='/classroom.html' || id!==popupSessionId ||
+       current?.id!==id || current.mode!=='test' || current.phase!==data.phase ||
+       !['waiting','running','paused'].includes(current.phase))throw Error();
+    const next={waiting:'start',running:'pause',paused:'resume'}[current.phase];
+    if(data.verb!==next && data.verb!=='end')throw Error();
+    const updated=await api('/sessions/'+encodeURIComponent(id)+'/'+data.verb,'POST',{});
+    updateSession(updated);
+    port.postMessage(true);
+    if(data.verb==='end')refresh().catch(e=>notice(e.message));
+  } catch {port.postMessage(false);}
+  finally {port.close();}
+});
 async function openClassroomDisplay(session) {
   if (openingDisplay) return;
   openingDisplay = true;

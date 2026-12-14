@@ -1,4 +1,7 @@
 window.examioKorean = {
+ "Start Quiz":"퀴즈 시작","Pause Quiz":"퀴즈 일시정지","Resume Quiz":"퀴즈 재개","End Quiz":"퀴즈 종료",
+ "End this quiz for everyone? This cannot be undone.":"모든 학생의 퀴즈를 종료하시겠습니까? 되돌릴 수 없습니다.",
+ "Check the quiz in the professor workspace.":"교수자 화면에서 퀴즈를 확인하세요.",
  "Student activity displayed in real time":"학생 활동을 실시간으로 표시",
  "Student results recorded in real time":"학생 결과를 실시간으로 기록",
  "Leave off for a silly random name.":"끄면 재미있는 이름이 무작위로 생성됩니다.",

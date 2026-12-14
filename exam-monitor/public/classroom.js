@@ -25,6 +25,34 @@ try {
     }
   };
 } catch {}
+let pending=false;
+const quizSteps={waiting:['start','Start Quiz'],running:['pause','Pause Quiz'],paused:['resume','Resume Quiz']};
+function renderControls(){
+  const step=quizSteps[lastView?.phase];
+  $('quiz-controls').hidden=!step || lastView?.calculator || !window.opener || window.opener.closed || !windowGroup;
+  if(!step)return;
+  $('quiz-toggle').textContent=t(step[1]);
+  $('quiz-end').textContent=t('End Quiz');
+  $('quiz-toggle').disabled=$('quiz-end').disabled=pending || !displayReady;
+}
+function control(verb){
+  if(pending || !displayReady || !verb || $('quiz-controls').hidden)return;
+  const phase=lastView.phase;
+  if(verb==='end'&&!confirm(t('End this quiz for everyone? This cannot be undone.')))return;
+  pending=true;renderControls();
+  const channel=new MessageChannel();
+  const timeout=setTimeout(()=>finish(false),12000);
+  function finish(ok){
+    clearTimeout(timeout);channel.port1.close();
+    pending=false;renderControls();
+    if(displayReady)$('connection').textContent=ok?'':t('Check the quiz in the professor workspace.');
+  }
+  channel.port1.onmessage=e=>finish(e.data===true);
+  try{window.opener.postMessage({type:'quiz-control',sessionId,phase,verb},location.origin,[channel.port2]);}
+  catch{finish(false);}
+}
+$('quiz-toggle').onclick=()=>control(quizSteps[lastView?.phase]?.[0]);
+$('quiz-end').onclick=()=>control('end');
 let timer,displayLanguage=null;
 function renderTimer() {
   $('class-timer').hidden=!timer;
@@ -40,7 +68,7 @@ function render(view) {
   $('class-room-banner').hidden=!view.roomName;
   $('class-room-name').textContent=view.roomName||'';
   timer=view.phase==='paused'&&view.remainingMs!=null?{remainingMs:view.remainingMs}:view.phase==='running'&&view.deadlineAt?{deadline:view.deadlineAt,serverNow:view.serverNow,received:performance.now()}:null;
-  renderTimer();
+  renderControls();renderTimer();
   $('title').textContent=view.calculator?t('Classroom calculator'):view.title;
   $('phase').textContent=view.phase==='paused'?t('Test paused'):view.phase==='waiting'?t('Scan to join · Waiting for your professor to start'):view.phase==='ended'?t('Session ended'):t('Session in progress');
   const submitted=s=>s.submitted===true||['submitted','completed'].includes(s.status);
@@ -54,6 +82,6 @@ socket.on('connect',()=> {
     displayReady=true;$('connection').textContent='';$('qr').src=res.qrDataUrl;$('qr-toggle').hidden=false;render(res.view);
   });
 });
-socket.on('display:update',render);socket.on('disconnect',()=> { $('connection').textContent=t('Connection interrupted. Reconnecting…');if(liveActivity)document.querySelectorAll('.student:not(.submitted)').forEach(el=>el.classList.add('red')); });
+socket.on('display:update',render);socket.on('disconnect',()=> { displayReady=false;renderControls(); $('connection').textContent=t('Connection interrupted. Reconnecting…');if(liveActivity)document.querySelectorAll('.student:not(.submitted)').forEach(el=>el.classList.add('red')); });
 $('qr-toggle').onclick=()=> { const expanded=$('qr-toggle').classList.toggle('expanded');$('qr-toggle').setAttribute('aria-expanded',String(expanded));$('qr-toggle').setAttribute('aria-label',expanded?t('Minimize join QR code'):t('Expand join QR code'));$('qr-toggle').querySelector('span').textContent=expanded?t('Click to minimize'):t('Click to enlarge'); };
 document.addEventListener('keydown',e=> {if(e.key==='Escape'&&$('qr-toggle').classList.contains('expanded')) $('qr-toggle').click();});
