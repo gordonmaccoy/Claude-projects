@@ -1,0 +1,47 @@
+const assert=require('node:assert/strict'),{once}=require('node:events');
+
+const {chromium}=require('playwright'),{PGlite}=require('@electric-sql/pglite'),{createStore}=require('../store'),{createApp}=require('../server'),exam=require('../exam');
+(async()=>{
+ const db=new PGlite();let queue=Promise.resolve();const pool={async connect(){const before=queue;let release;queue=new Promise(r=>release=r);await before;return {query:(...a)=>db.query(...a),release};},async query(...a){const c=await this.connect();try{return await c.query(...a);}finally{c.release();}}};
+ const store=createStore(pool);await store.init();const owner='dashboard-teacher';await store.saveProfile(owner,{firstName:'Dashboard',registrationComplete:true});
+ const folders=await Promise.all(['Alpha','Beta'].map(name=>store.createFolder(owner,name)));
+ const quiz=exam.validateTest({title:'Dashboard fixture',questions:[{id:'q1',text:'First question',options:[{id:'a',text:'Correct option'},{id:'b',text:'Other option'}],correctOptionId:'a'},{id:'q2',type:'blank',text:'Second question',acceptedAnswers:['yes']}]});
+ await store.saveTest(owner,{...quiz,id:'fixture-quiz',folderId:folders[0].id});
+ const live=exam.newSession(owner,{...quiz,title:'Pause fixture'},Date.now(),{durationMinutes:5});await store.createSession(live);
+ const runtime=createApp({store,sweepInterval:0,config:{url:'http://localhost',key:'test-public-key'},verifyUser:async token=>token==='verified-test-token'?{id:owner,email:'teacher@example.com'}:null});runtime.server.listen(0,'127.0.0.1');await once(runtime.server,'listening');
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined)});
+ try{const page=await browser.newPage({viewport:{width:1280,height:720}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/auth-client.js',route=>route.fulfill({contentType:'text/javascript',body:`window.createOnScreenAuth=()=>({auth:{onAuthStateChange(){return {data:{subscription:{unsubscribe(){}}}}},async getSession(){return {data:{session:{access_token:'verified-test-token',user:{id:'${owner}',email:'teacher@example.com'}}}}}}});`}));
+ await page.goto('http://127.0.0.1:'+runtime.server.address().port+'/professor.html');await page.locator('#workspace:not([hidden])').waitFor();await page.waitForFunction(()=>document.querySelector('#launch-tests .card'));
+ await page.locator('#tour-dialog').evaluate(el=>{if(el.open)el.close();});
+ await page.evaluate(id=>openSession(id),live.id);
+ const [display]=await Promise.all([page.waitForEvent('popup'),page.locator('#display-open').click()]);
+ display.on('pageerror',e=>errors.push(e.message));
+ display.setDefaultTimeout(5000);
+ const click=name=>display.getByRole('button',{name,exact:true}).click();
+ await click('Start Quiz');
+ await display.locator('#class-timer').waitFor();
+ const toggle=display.locator('#quiz-toggle');
+ const end=display.locator('#quiz-end');
+ const box=await end.boundingBox(),timer=await display.locator('#class-timer').boundingBox();
+ assert(box.x+box.width<=timer.x && Math.abs(box.y+box.height/2-timer.y-timer.height/2)<5);
+ await click('Pause Quiz');
+ await display.locator('#class-pause').waitFor();
+ await page.getByRole('button',{name:'Resume test',exact:true}).waitFor();
+ await click('Resume Quiz');
+ await display.locator('#class-pause').waitFor({state:'hidden'});
+ assert.equal((await store.getSession(live.id)).phase,'running');
+ const copy=await browser.newPage();await copy.goto(display.url());
+ await copy.locator('#class-timer').waitFor();
+ assert.equal(await copy.locator('#quiz-controls').isVisible(),false);
+ await copy.close();
+ display.once('dialog',d=>d.dismiss());await click('End Quiz');
+ assert.equal((await store.getSession(live.id)).phase,'running');
+ display.once('dialog',d=>d.accept());await click('End Quiz');
+ await display.getByText('Session ended',{exact:true}).waitFor();
+ assert.equal(await toggle.isVisible(),false);
+ assert.equal((await store.getSession(live.id)).phase,'ended');
+ assert.deepEqual(errors,[]);
+ console.log('Classroom controls passed');
+ }finally{await browser.close();await runtime.close();await db.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

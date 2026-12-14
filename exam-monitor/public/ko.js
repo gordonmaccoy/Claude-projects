@@ -1,4 +1,7 @@
 window.examioKorean = {
+ "Start Quiz":"퀴즈 시작","Pause Quiz":"퀴즈 일시정지","Resume Quiz":"퀴즈 재개","End Quiz":"퀴즈 종료",
+ "End this quiz for everyone? This cannot be undone.":"모든 학생의 퀴즈를 종료하시겠습니까? 되돌릴 수 없습니다.",
+ "Check the quiz in the professor workspace.":"교수자 화면에서 퀴즈를 확인하세요.",
  "Offline. Reconnect before submitting.":"오프라인 상태입니다. 인터넷에 다시 연결한 후 제출하세요.",
  "Submitting… Keep this page open until you receive a receipt.":"제출 중입니다. 제출 확인 번호가 표시될 때까지 이 페이지를 닫지 마세요.",
  "Submission unconfirmed. Keep this page open and retry when connected.":"제출이 확인되지 않았습니다. 이 페이지를 닫지 말고 인터넷에 다시 연결한 후 제출을 다시 시도하세요.",
