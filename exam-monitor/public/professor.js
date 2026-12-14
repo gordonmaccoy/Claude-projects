@@ -12,7 +12,7 @@ const socket = io();
 let resultViewVersion=0;
 let trashVersion=0, pendingTrashDelete=null;
 let sessionPreferences=null;let resultSort='newest';
-let auth, account, current, historySession, library = [], folders = [], aiConfigured=false, exportEmailConfigured=false, uploadMaxBytes=10*1024*1024, importMode="import", sessionList = [], editingId = null, tbQuestions = [], popup, recoveringPassword = false;
+let auth, account, current, historySession, library = [], folders = [], aiConfigured=false, exportEmailConfigured=false, uploadMaxBytes=12*1024*1024, docxMaxBytes=10*1024*1024, importMode="import", sessionList = [], editingId = null, tbQuestions = [], popup, recoveringPassword = false;
 let accountGeneration = 0,creationVersion=0,professorTimerSnapshot=null;
 
 let lastWorkspaceTab = 'launch';
@@ -626,7 +626,7 @@ async function loadSignedInWorkspace() {
 async function initAuth() {
   const config=await (await fetch('/api/config')).json();
   if (!config.supabaseUrl || !config.supabaseKey) { $('auth-message').textContent='Professor sign-in needs Development authentication configuration. See V2_SETUP.md.'; $('login').querySelectorAll('input,button').forEach(el=>el.disabled=true); return; }
-  aiConfigured=Boolean(config.aiConfigured);exportEmailConfigured=Boolean(config.exportEmailConfigured);if(Number.isSafeInteger(config.uploadMaxBytes)&&config.uploadMaxBytes>0)uploadMaxBytes=config.uploadMaxBytes;
+  aiConfigured=Boolean(config.aiConfigured);exportEmailConfigured=Boolean(config.exportEmailConfigured);if(Number.isSafeInteger(config.uploadMaxBytes)&&config.uploadMaxBytes>0)uploadMaxBytes=config.uploadMaxBytes;if(Number.isSafeInteger(config.docxMaxBytes)&&config.docxMaxBytes>0)docxMaxBytes=config.docxMaxBytes;
   const preferences=sessionPreferences=window.createExamioSessionPreferences(config.supabaseUrl);
   $('remember-login').checked=preferences.remember;
   $('remember-login').onchange=()=>{preferences.beginSignIn();preferences.setRemember($('remember-login').checked);};
@@ -731,7 +731,8 @@ async function prepareImport(){
  if(useAI&&!aiConfigured)return;
  if(useAI&&!$('ai-consent').checked){$('import-status').textContent=t('Confirm that this material may be sent to OpenAI.');return;}
  const data=new FormData(),file=$('import-file').files[0],source=$('import-source').value,prompt=$('generation-prompt').value.trim();
- if(file&&file.size>uploadMaxBytes){$('import-status').textContent='Choose a PDF or DOCX up to '+(uploadMaxBytes/1024/1024)+' MB.';return;}
+ const fileLimit=file&&/\.docx$/i.test(file.name)?docxMaxBytes:uploadMaxBytes;
+ if(file&&file.size>fileLimit){$('import-status').textContent=file.name+' is too large. Maximum upload size is '+(fileLimit/1024/1024)+' MB.';return;}
  if(mode==='generate'?!file&&!prompt:mode==='paste'?!source.trim():!file){$('import-status').textContent=mode==='generate'?'Enter a topic or attach a PDF or DOCX.':mode==='paste'?'Paste your questions.':'Choose a PDF or DOCX file.';return;}
  if(file)data.append('file',file);if(source.trim())data.append('source',source);
  if(mode==='generate'){data.append('prompt',prompt);for(const key of ['count','types','difficulty'])data.append(key,$('ai-'+key).value);}

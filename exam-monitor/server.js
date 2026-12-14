@@ -13,7 +13,7 @@ const { workbook,exportFilename } = require('./export');
 const {resultsPdf}=require('./results-pdf');
 const {createExportMailer}=require('./results-email');
 const multer=require('multer');
-const {extractDocument,parseTest,MAX_BYTES,MAX_TEXT}=require('./documents');
+const {extractDocument,parseTest,MAX_BYTES,MAX_DOCX_BYTES,MAX_TEXT}=require('./documents');
 const {createGenerator}=require('./generation');
 const {createAIImporter,createAnswerCompleter}=require('./answer-key');
 
@@ -50,7 +50,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   app.use(express.json({ limit: '1mb' }));
   const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   app.get('/health', wrap(async (req, res) => { await store.activeSessions(); res.json({ ok: true }); }));
-  app.get('/api/config', (req, res) => res.json({ supabaseUrl: config.url || '', supabaseKey: config.key || '',uploadMaxBytes:MAX_BYTES,aiConfigured,exportEmailConfigured:exportMailer.configured }));
+  app.get('/api/config', (req, res) => res.json({ supabaseUrl: config.url || '', supabaseKey: config.key || '',uploadMaxBytes:MAX_BYTES,docxMaxBytes:MAX_DOCX_BYTES,aiConfigured,exportEmailConfigured:exportMailer.configured }));
   const gameRoomResolveLimit=require('./game-routes').createPublicLimiter();
   const gameRoomPrefix=/^game\s*:\s*/i;
   const gameRoomInput=req=>typeof req.body?.roomName==='string'&&req.body.roomName.length<=100?req.body.roomName.normalize('NFKC').trim():'';
@@ -178,6 +178,10 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     state.busy=true;work.set(key,state);return state;
   }
   for(const mode of ['import','generate','import-ai'])api.post('/'+mode,upload,wrap(async(req,res)=>{
+    if(req.file && /\.docx$/i.test(req.file.originalname) && req.file.size>MAX_DOCX_BYTES){
+      req.file.buffer.fill(0);
+      return res.status(413).json({error:'The selected DOCX file is too large. Maximum upload size is 10 MB.'});
+    }
     const reviewSupplied=mode==='import-ai'&&(req.body?.reviewSupplied===true||(req.is('multipart/form-data')&&req.body?.reviewSupplied==='true'));
     const consent=req.body?.consent===true||(req.is('multipart/form-data')&&req.body?.consent==='true');
     if(reviewSupplied&&!consent){if(req.file)req.file.buffer.fill(0);return res.status(400).json({error:'Explicit consent is required to review supplied answers with AI.'});}
@@ -347,7 +351,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     if (res.headersSent) return next(error);
     if(error.code==='23505')return res.status(409).json({error:'A folder with that name already exists.'});
     if(error instanceof multer.MulterError){
-      if(error.code==='LIMIT_FILE_SIZE')return res.status(413).json({error:'The selected file is too large. Maximum upload size is '+(MAX_BYTES/1024/1024)+' MB. Choose a smaller file or paste its text.'});
+      if(error.code==='LIMIT_FILE_SIZE')return res.status(413).json({error:'The selected file is too large. Maximum upload size is 12 MB for PDF and 10 MB for DOCX. Choose a smaller file or paste its text.'});
       if(error.code==='LIMIT_FIELD_VALUE')return res.status(413).json({error:'The pasted source material is too large. Use at most 60,000 characters.'});
       if(['LIMIT_FILE_COUNT','LIMIT_UNEXPECTED_FILE'].includes(error.code))return res.status(400).json({error:'Choose one PDF or DOCX file using the upload field.'});
       return res.status(400).json({error:'The upload could not be read. Reselect the PDF or DOCX file and try again.'});
