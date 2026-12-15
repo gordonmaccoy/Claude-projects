@@ -1,7 +1,15 @@
-const {createCanvas,loadImage}=require('@napi-rs/canvas');
+const {createCanvas,loadImage,GlobalFonts}=require('@napi-rs/canvas');
+const path=require('node:path');
+const family='Examio Quiz';
+function ensureFont(){
+  if(!GlobalFonts.has(family) && !GlobalFonts.registerFromPath(path.join(__dirname,'assets/fonts/NotoSansKR.ttf'),family)){
+    throw Error('Quiz PDF font unavailable. Please contact support.');
+  }
+}
 const {PDFDocument}=require('pdf-lib');
 
 async function quizPdf(test) {
+  ensureFont();
   const pdf=await PDFDocument.create();
   pdf.setTitle(test.title);
   const width=612,height=792,margin=44,scale=2;
@@ -10,11 +18,20 @@ async function quizPdf(test) {
     canvas=createCanvas(width*scale,height*scale);
     context=canvas.getContext('2d');context.scale(scale,scale);
     context.fillStyle='white';context.fillRect(0,0,width,height);
-    context.fillStyle='#082d5b';context.font='bold 14px sans-serif';
+    context.fillStyle='#082d5b';context.font=`bold 14px "${family}"`;
     context.fillText('Examio',margin,margin);
     y=margin+25;
   }
   async function savePage(){
+    // Exclude the Examio header. Check a strip at a time to bound memory use.
+    let printed=false;
+    for(let top=(margin+20)*scale;top<(height-margin)*scale&&!printed;top+=64){
+      const pixels=context.getImageData(margin*scale,top,(width-2*margin)*scale,64).data;
+      for(let i=0;i<pixels.length;i+=4){
+        if(pixels[i]<225){printed=true;break;}
+      }
+    }
+    if(!printed)throw Error('Quiz PDF page could not be rendered. Please contact support.');
     const page=pdf.addPage([width,height]);
     const image=await pdf.embedJpg(canvas.toBuffer('image/jpeg',86));
     page.drawImage(image,{x:0,y:0,width,height});
@@ -24,7 +41,7 @@ async function quizPdf(test) {
     await savePage();startPage();
   }
   async function line(text,{size=12,bold=false,indent=0}={}){
-    const font=(bold?'bold ':'')+size+'px sans-serif';
+    const font=(bold?'bold ':'')+size+`px "${family}"`;
     const available=width-margin*2-indent;
     context.font=font;
     const rows=[];
