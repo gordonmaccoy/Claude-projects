@@ -17,10 +17,25 @@
     if(key==='numbers'&&session.requireStudentNumber===false)continue;
     const labelEl=node('label',null,'privacy-switch'),input=node('input'),track=node('span',null,'switch-track');input.type='checkbox';input.checked=s[key];input.setAttribute('role','switch');track.setAttribute('aria-hidden','true');input.onchange=()=>{s[key]=input.checked;draw(host,session);};labelEl.append(input,track,document.createTextNode(t(label)));privacy.append(labelEl);
    }host.append(privacy);
+   const heading=node('h3',t('Monitoring summary'));
+   heading.style.marginBottom='4px';
+   host.append(heading,node('small',t('Warnings are signals for review. A lost connection alone does not establish a page exit.')));
    const stats=node('div',null,'result-stats live-result-stats');
-   for(const [label,value]of [['Students',students.length],['Still to submit',students.filter(student=>!student.result).length]]){const cell=node('div');cell.append(node('span',t(label)),node('strong',String(value)));stats.append(cell);}host.append(stats);
+   const roster=students.filter(x=>!x.practice),statesNow=roster.map(monitoringState);
+   const count=fn=>statesNow.filter(fn).length;
+   stats.style.gridTemplateColumns='repeat(auto-fit,minmax(135px,1fr))';
+   for(const [label,value]of [['Students',roster.length],['Still to submit',roster.filter(student=>!student.result).length],
+     ['Needs attention',count(x=>x.attention)],['Priority review',count(x=>x.level===2)],['Low confidence',count(x=>x.level===1)],
+     ['Disconnected',count(x=>x.disconnected)],['Locked',count(x=>x.locked)]]){const cell=node('div');cell.append(node('span',t(label)),node('strong',String(value)));stats.append(cell);}host.append(stats);
+   if(s.view==='summary'){
+    const filter=node('button',t(s.attention?'Show all students':'Show only students needing attention'));
+    filter.setAttribute('aria-pressed',String(!!s.attention));
+    filter.onclick=()=>{s.attention=!s.attention;draw(host,session);};
+    host.append(filter);
+    if(roster.some(x=>x.extraMinutes&&!x.result))host.append(node('p',t('Individual extensions are active. Ending the quiz ends all attempts.')));
+   }
    const content=node('div',null,'table-wrap');host.append(content);
-   if(s.view==='summary')renderSummary(content,{...session,students},{names:s.names,numbers:s.numbers,scores:s.scores,keepNameColumn:true,live:true});
+   if(s.view==='summary')renderSummary(content,{...session,students:s.attention?roster.filter(x=>monitoringState(x).attention):students},{names:s.names,numbers:s.numbers,scores:s.scores,keepNameColumn:true,live:true});
    else if(!data)content.textContent=t('Loading live results…');
    else{
     const table=node('table',null,'answer-grid'),header=table.createTHead().insertRow();
@@ -51,7 +66,7 @@
     }catch{if(version===generation&&host.isConnected){s.error=true;draw(host,s.session);}}
    }));}finally{busy=false;}
   }
-  return {mount(host,session){const s=state(session);const key=JSON.stringify(session.students.map(x=>[x.id,x.reviewLocked,x.failed,!!x.result]));
+  return {mount(host,session){const s=state(session);const key=JSON.stringify(session.students.map(x=>[x.id,x.reviewLocked,x.failed,!!x.result,x.practice,x.extraMinutes,x.reviewedCount,x.disconnectedAt,x.events?.length]));
    if(key!==s.key){s.data=null;s.signature=null;s.key=key;}
    s.session=session;draw(host,session);},refresh,reset(){generation++;states.clear();document.querySelectorAll('[data-live-results]').forEach(host=>host.replaceChildren());}};
  };

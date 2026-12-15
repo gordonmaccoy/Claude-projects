@@ -470,16 +470,21 @@ function monitoringDetails(student){
   const details=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('ul');
   details.dataset.studentId=student.id;
   const labels=['Information','Low confidence','Priority review'];
-  const names={'fullscreen-unavailable':'Fullscreen unavailable','focus-lost':'Browser focus lost',hidden:'Page hidden or exited',visible:'Page visible','fullscreen-exit':'Exited fullscreen','fullscreen-entered':'Entered fullscreen','lock-attempt':'Locked for review','unlock-attempt':'Unlocked'};
+  const names={'review-attempt':'Reviewed','practice-attempt':'Test student','real-attempt':'Included in class','extend-attempt':'Time added',disconnected:'Connection lost',reconnected:'Reconnected','fullscreen-unavailable':'Fullscreen unavailable','focus-lost':'Browser focus lost',hidden:'Page hidden or exited',visible:'Page visible','fullscreen-exit':'Exited fullscreen','fullscreen-entered':'Entered fullscreen','lock-attempt':'Locked for review','unlock-attempt':'Unlocked'};
   const dot=['🟢','🟡','🔴'];
   summary.textContent=[2,1,0].map(i=>{
     const count=rows.filter(row=>row.level===i).length;
     return count?dot[i]+' '+t(labels[i])+' ('+count+')':'';
   }).filter(Boolean).join(' · ')||t('{count} monitoring events',{count:0});
+  const hidden=rows.filter(x=>x.type==='hidden');
+  const total=hidden.reduce((n,x)=>n+(x.duration||0),0);
+  const info=document.createElement('p');
+  info.textContent=[student.deviceType,student.browser?t(student.browser):null,t('Time hidden')+' · '+monitoringDuration(total),hidden.some(x=>x.duration==null)?t('Incomplete intervals excluded'):''].filter(Boolean).join(' · ');
+  details.append(info);
   for(const row of rows){
     const li=document.createElement('li');
-    const duration=row.type!=='focus-lost'?'':row.duration==null?t('No return recorded'):row.duration<1000?'<1s':Math.floor(row.duration/1000)+'s';
-    li.textContent=[new Date(row.at).toLocaleTimeString(),dot[row.level]+' '+t(labels[row.level]),t(names[row.type]||row.type),duration,row.reason].filter(Boolean).join(' · ');
+    const duration=['focus-lost','hidden','disconnected'].includes(row.type)?row.duration==null?t('No return recorded'):monitoringDuration(row.duration):'';
+    li.textContent=[new Date(row.at).toLocaleTimeString(),dot[row.level]+' '+t(labels[row.level]),t(names[row.type]||row.type),row.type==='disconnected'&&row.duration!=null?t('Reconnected')+' '+new Date(row.at+row.duration).toLocaleTimeString():'',row.count?'×'+row.count:'',duration,row.minutes?'+'+row.minutes+' min':'',row.reason].filter(Boolean).join(' · ');
     list.append(li);
   }
   details.append(summary,list);
@@ -489,7 +494,15 @@ function attemptControl(session,student,verb,label,identity){
   const control=button(label,async()=>{
     if(verb==='remove'&&!confirm(identity+' — '+t('Exclude this attempt and its scores from this quiz? You can restore it until the quiz ends.')))return;
     if(verb==='lock'&&!confirm(identity+' — '+t('Show Call professor on this device? The quiz timer will continue.')))return;
-    updateSession(await api('/sessions/'+session.id+'/'+verb+'-attempt','POST',{studentId:student.id}));
+    if(verb==='practice'&&!confirm(identity+' — '+t('Mark as Test Student? This attempt will be excluded from class results.')))return;
+    const body={studentId:student.id,count:student.events?.length};
+    if(verb==='extend'){
+      const value=prompt(identity+' — '+t('Extra minutes for this student only (1–60)'),'1');
+      if(value===null)return;
+      body.minutes=Number(value);
+      if(!Number.isInteger(body.minutes)||body.minutes<1||body.minutes>60)throw Error(t('Enter 1 to 60 whole minutes.'));
+    }
+    updateSession(await api('/sessions/'+session.id+'/'+verb+'-attempt','POST',body));
   },verb==='remove'?'danger':'');
   control.title=t(verb==='remove'?'Remove attempt':label)+' · '+identity;
   control.setAttribute('aria-label',control.title);
@@ -527,15 +540,25 @@ function renderTable(container, session, visibility=null) {
     const review=document.createElement('td');
     if(s.failed && !s.finalized && (s.result || session.phase==='running')) review.append(button(s.result?t('Override FAIL'):t('Unlock & continue'),()=>unlockStudent(session,s)));
     if(s.failed && !s.result)review.append(button(t('Submit Fail score'),()=>submitFail(session,s),'danger'));
+    const timeline=monitoringDetails(s);
+    if(s.practice)pill.textContent=t('Test student')+' · '+pill.textContent;
+    if(s.extraMinutes)state.append(' +'+s.extraMinutes+' min');
+    const signal=monitoringState(s);
+    if(signal.disconnected)state.append(' · '+t('Disconnected'));
+    if(signal.level)state.append(' · '+t(signal.level===2?'Priority review':'Low confidence'));
+    else if(s.reviewedCount)state.append(' · ✓ '+t('Reviewed'));
     if(manage){
       const identity=identify(s,tr.rowIndex<0?tbody.rows.length:tr.rowIndex);
+      if(signal.level)timeline.append(attemptControl(session,s,'review','Mark reviewed',identity));
+      timeline.append(attemptControl(session,s,s.practice?'real':'practice',s.practice?'Include in class':'Test Student',identity));
+      if(!s.result&&session.durationMinutes&&session.phase!=='waiting')review.append(attemptControl(session,s,'extend','+ Time',identity));
       tr.cells[showNumber?0:1].prepend(attemptControl(session,s,'remove','×',identity));
       if(!s.failed&&!s.result&&session.phase!=='waiting'){
         if(s.reviewLocked)pill.textContent=t('Locked for review');
         review.append(attemptControl(session,s,s.reviewLocked?'unlock':'lock',s.reviewLocked?'Unlock':'Lock',identity));
       }
     }
-    review.append(monitoringDetails(s)); tr.append(review); tbody.append(tr);
+    review.append(timeline); tr.append(review); tbody.append(tr);
   }
   table.append(tbody);if(visibility&&!visibility.names&&!visibility.keepNameColumn)for(const row of table.rows)row.cells[1]?.remove();if(session.requireStudentNumber===false||(visibility&&!visibility.numbers))for(const row of table.rows)row.cells[0]?.remove();container.replaceChildren(table);
   if(manage)session.removedAttempts?.forEach((student,i)=>{

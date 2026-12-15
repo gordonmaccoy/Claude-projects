@@ -16,7 +16,7 @@ const {chromium}=require('playwright'),{PGlite}=require('@electric-sql/pglite'),
  await page.locator('#tour-dialog').evaluate(el=>{if(el.open)el.close();});
  await page.evaluate(id=>openSession(id),live.id);
  page.setDefaultTimeout(6500);
- page.on('dialog',d=>d.accept());
+ page.on('dialog',d=>d.accept(d.type()==='prompt'?'1':undefined));
  const p=await browser.newPage();p.setDefaultTimeout(6500);p.on('pageerror',e=>errors.push(e.stack));
  await p.goto('http://127.0.0.1:'+runtime.server.address().port+'/student.html?session='+live.id);
  await p.fill('#number-input','001');await p.fill('#name-input','Sample Learner');await p.check('#integrity-agreement');await p.click('#join-section button[type=submit]');
@@ -38,6 +38,27 @@ const {chromium}=require('playwright'),{PGlite}=require('@electric-sql/pglite'),
  await click('Restore');
  await p.waitForSelector('#activity-lock[hidden]',{state:'attached'});
  assert.equal((await store.getSession(live.id)).students.length,1);
+ await click('+ Time');
+ await p.waitForFunction(()=>currentView.extensionVersion===1);
+ assert.equal((await store.getSession(live.id)).students[0].extraMinutes,1);
+ await p.evaluate(async()=>{await emit('student:visibility',{visible:false});await emit('student:visibility',{visible:true})});
+ const timeline=page.locator('.live-results details[data-student-id]:visible').first();
+ await timeline.locator('summary').click();
+ await page.getByRole('button',{name:'Show only students needing attention'}).first().click();
+ await click('Mark reviewed');
+ await page.waitForFunction(()=>!document.querySelector('.live-results details[data-student-id]'));
+ await page.getByRole('button',{name:'Show all students'}).first().click();
+ await page.getByText(/✓ Reviewed/).first().waitFor();
+ await p.evaluate(()=>socket.disconnect());
+ await page.getByText(/· Disconnected/).first().waitFor();
+ await p.evaluate(()=>{socket.connect()});
+ await timeline.getByText(/Reconnected/).first().waitFor();
+ await click('Test Student');
+ await click('Include in class');
+ await click('Test Student');
+ await page.waitForSelector('button[title^="Include in class"]');
+ await page.evaluate(async id=>updateSession(await api('/sessions/'+id+'/end','POST',{})),live.id);
+ assert.equal((await store.getSession(live.id)).students.length,0);
  assert.deepEqual(errors,[]);
  console.log('Review controls passed');
  }finally{await browser.close();await runtime.close();await db.close()}

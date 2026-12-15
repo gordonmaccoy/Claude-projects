@@ -1,4 +1,5 @@
 function selectExportStudents(session, ids) {
+  if(session.students.some(st=>st.practice))session={...session,students:session.students.filter(st=>!st.practice)};
   if (ids === undefined) return session;
   const invalid = () => { throw Object.assign(new Error('Select at least one student from this class.'), {status:400}); };
   if (typeof ids === 'string') { try { ids = JSON.parse(ids); } catch { invalid(); } }

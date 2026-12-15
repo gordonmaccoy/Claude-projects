@@ -76,6 +76,7 @@ function join(s, input, now = Date.now()) {
     if (!input.name || (s.requireStudentNumber!==false&&!input.number)) throw new Error('Invalid resume token');
   }
   if (s.phase === 'ended') throw new Error('Session ended');
+  if(s.deadlineAt && now>=s.deadlineAt)throw Error('Class time has expired');
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const number = s.requireStudentNumber===false ? 'guest-'+token() : typeof input.number === 'string' ? input.number.trim() : '';
   if (s.requireStudentNumber!==false&&!/^[0-9]{1,64}$/.test(number)) throw new Error('Student number must contain digits only (0–9)');
@@ -92,7 +93,7 @@ function join(s, input, now = Date.now()) {
   return { studentId: st.id, resumeToken };
 }
 function student(s, id) {
-  const st = s.students.find(x => x.id === id);
+  const st = s.students.find(x => x.id === id) || s.practiceAttempts?.find(x=>x.id===id);
   if (!st) throw new Error('Student not found');
   return st;
 }
@@ -102,18 +103,27 @@ function recordMonitoring(st,event){if(st.events.length<1000)st.events.push(even
 function sweep(s, now = Date.now()) {
   let changed = false;
   if (s.phase !== 'running') return false;
-  const cutoff=s.deadlineAt && now>=s.deadlineAt?s.deadlineAt:now;
+  let latest=s.deadlineAt;
   const {inactivityFail} = effectiveSecurity(s);
   for (const st of s.students) {
+    const deadline=studentDeadline(s,st);
+    const cutoff=deadline?Math.min(now,deadline):now;
+    if(deadline && !st.submission)latest=Math.max(latest,deadline);
     if (inactivityFail && !st.reviewLocked && !st.completedAt && !st.submission && !isFailed(st) && st.hiddenSince !== null && cutoff - st.hiddenSince > 5000) {
       st.failedAt = cutoff; st.overrideAt = null;
       st.events.push({ type: 'fail', at: cutoff, hiddenSince: st.hiddenSince });
       changed = true;
     }
+    if(deadline && now>=deadline && !st.submission){
+      const answers=validateAnswers(s,st.draft||{});
+      st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:deadline,autoSubmitted:true};
+      st.draft={};
+      if(effectiveSecurity(s).enabled)st.events.push({type:'time-expired',at:deadline});
+      changed=true;
+    }
   }
-  if(s.deadlineAt && now>=s.deadlineAt){
-    for(const st of s.students)if(!st.submission){const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:s.deadlineAt,autoSubmitted:true};st.draft={};if(effectiveSecurity(s).enabled)st.events.push({type:'time-expired',at:s.deadlineAt});}
-    finishAttempts(s);s.phase='ended';s.endedAt=s.deadlineAt;grading.prepare(s);changed=true;
+  if(latest && now>=latest){
+    finishAttempts(s);s.phase='ended';s.endedAt=Math.max(latest,...s.students.map(st=>st.submission?.submittedAt||0));grading.prepare(s);changed=true;
   }
   return changed;
 }
@@ -122,13 +132,14 @@ function pause(s,ownerId,now=Date.now()) {
  sweep(s,now);
  if(s.mode!=='test'||s.phase!=='running')throw new Error('Test is not running');
  s.remainingMs=s.deadlineAt==null?null:Math.max(0,s.deadlineAt-now);
+ s.overrunMs=s.deadlineAt?Math.max(0,now-s.deadlineAt):0;
  s.deadlineAt=null;s.phase='paused';s.pausedAt=now;
  for(const st of s.students)st.hiddenSince=null;
 }
 function resume(s,ownerId,now=Date.now()) {
  if(s.ownerId!==ownerId)throw new Error('Session not found');
  if(s.mode!=='test'||s.phase!=='paused')throw new Error('Test is not paused');
- s.phase='running';s.deadlineAt=s.remainingMs==null?null:now+s.remainingMs;s.remainingMs=null;s.pausedAt=null;
+ s.phase='running';s.deadlineAt=s.remainingMs==null?null:now+s.remainingMs-(s.overrunMs||0);s.overrunMs=0;s.remainingMs=null;s.pausedAt=null;
  for(const st of s.students){st.hiddenSince=!effectiveSecurity(s).inactivityFail||st.visible||st.submission||isFailed(st)?null:now;st.focused=true;}
 }
 function remainingTime(s,now=Date.now()){return s.phase==='paused'?s.remainingMs??null:s.deadlineAt?Math.max(0,s.deadlineAt-now):null;}
@@ -260,15 +271,22 @@ function finalizeFail(s,id,professorId,reason,now=Date.now()) {
  st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,professorFinalized:true};st.draft={};
  grading.prepare(s);st.events.push({type:'fail-submitted',at:now,professorId,reason:reason.trim()});
 }
+function studentDeadline(s,st){return s.deadlineAt?s.deadlineAt+(st.extraMinutes||0)*60000:null;}
 function finishAttempts(s){
+  const practice=s.students.filter(st=>st.practice);
+  if(practice.length){
+    s.practiceAttempts=practice;
+    s.students=s.students.filter(st=>!st.practice);
+    for(const st of practice){delete st.tokenHash;delete st.connectionId;}
+  }
   for(const removed of s.removedAttempts||[]){
     delete removed.tokenHash;
     delete removed.connectionId;
   }
 }
-function reviewAttempt(s, id, actor, action, now=Date.now()){
+function reviewAttempt(s, id, actor, action, now=Date.now(),options={}){
   if(actor!==s.ownerId || s.mode!=='test' || !['waiting','running','paused'].includes(s.phase) ||
-     (s.phase==='running' && s.deadlineAt && now>=s.deadlineAt))throw Error('Quiz is no longer available');
+     (s.phase==='running' && s.deadlineAt && now>=s.deadlineAt && !s.students.some(st=>!st.submission&&studentDeadline(s,st)>now)))throw Error('Quiz is no longer available');
   if(action==='restore-attempt'){
     const st=s.removedAttempts?.find(x=>x.id===id);
     if(!st || s.students.some(x=>x.id===id||x.number===st.number))throw Error('Cannot restore this attempt');
@@ -279,7 +297,21 @@ function reviewAttempt(s, id, actor, action, now=Date.now()){
     return;
   }
   const st=student(s,id);
-  if(action==='remove-attempt'){
+  if(action==='review-attempt'){
+    if(options.count!==st.events.length)throw Error('New events arrived. Review the latest timeline.');
+    st.reviewedCount=st.events.length+1;
+  }else if(action==='practice-attempt'||action==='real-attempt'){
+    st.practice=action==='practice-attempt';
+  }else if(action==='extend-attempt'){
+    const minutes=options.minutes;
+    if(!Number.isInteger(minutes)||minutes<1||minutes>60||st.submission||
+       !(s.phase==='paused'?s.remainingMs!=null:studentDeadline(s,st)>now))throw Error('A timed, unfinished attempt is required');
+    st.extraMinutes=(st.extraMinutes||0)+minutes;
+    st.extraVersion=(st.extraVersion||0)+1;
+    st.lastExtension={minutes,at:now};
+    st.events.push({type:action,at:now,professorId:actor,minutes});
+    return;
+  }else if(action==='remove-attempt'){
     (s.removedAttempts??=[]).push(st);
     s.students.splice(s.students.indexOf(st),1);
   }else{
@@ -309,14 +341,14 @@ function override(s, id, professorId, reason, now = Date.now()) {
 function status(st, now,s) { if(st.reviewLocked&&!st.submission)return 'green'; if(st.completedAt)return 'completed'; if(st.submission) return isFailed(st)?'red':'green';const security=effectiveSecurity(s);if(!security.enabled)return 'green';return isFailed(st)||(security.tabVisibility&&!st.visible)||(security.focusVisibility&&st.focused===false)?'red':'green'; }
 function publicView(s, now = Date.now()) {
   return { roomName:s.roomName||null,title: s.resultTitle || s.test?.title || 'Classroom calculator', language:s.language??'en', phase: s.phase,remainingMs:remainingTime(s,now),calculator:s.mode==='calculator'&&!s.resultTitle,deadlineAt:s.deadlineAt||null,
-    students: s.students.map(st => ({ name: st.name, fullscreen:effectiveSecurity(s).fullscreen&&st.fullscreen===true, submitted:Boolean(st.submission||st.completedAt),status: isFailed(st)?'failed':st.completedAt?'completed':st.submission?'submitted':status(st,now,s) })) };
+    students: s.students.filter(st=>!st.practice).map(st => ({ name: st.name, fullscreen:effectiveSecurity(s).fullscreen&&st.fullscreen===true, submitted:Boolean(st.submission||st.completedAt),status: isFailed(st)?'failed':st.completedAt?'completed':st.submission?'submitted':status(st,now,s) })) };
 }
 function privateView(s, now = Date.now()) {
   return { folderId:s.test?.folderId||null,onlyOneAttempt:!!s.onlyOneAttempt,immediateFeedback:!!s.immediateFeedback,showCorrections:s.showCorrections===true, id: s.id, deliveryType:delivery.type(s),requireStudentNumber:s.requireStudentNumber!==false,teacherQuestion:s.teacherQuestion||0,questionCount:s.test?.questions.length||0, security:effectiveSecurity(s),roomName:s.roomName||null,mode: s.mode, language:s.language??'en', title: s.resultTitle || s.test?.title || 'Classroom calculator', phase: s.phase,
     remainingMs:remainingTime(s,now),durationMinutes:s.durationMinutes||0,deadlineAt:s.deadlineAt||null,showScores:s.showScores!==false,shuffleAnswers:effectiveSecurity(s).enabled&&!!s.shuffleAnswers,extensionVersion:s.extensionVersion||0,
     createdAt: s.createdAt, startedAt: s.startedAt, endedAt: s.endedAt, displayToken: s.displayToken,
     removedAttempts:s.phase==='ended'?[]:(s.removedAttempts||[]).map(({id,name,number})=>({id,name,number})),
-    students: s.students.map(st => ({ reviewLocked:!!st.reviewLocked&&!st.submission,id: st.id, number: st.number, name: st.name, deviceType:st.deviceType||'Unknown device', status: status(st, now,s),
+    students: s.students.map(st => ({ practice:!!st.practice,extraMinutes:st.extraMinutes||0,reviewedCount:st.reviewedCount||0,browser:st.browser,disconnectedAt:st.disconnectedAt,reviewLocked:!!st.reviewLocked&&!st.submission,id: st.id, number: st.number, name: st.name, deviceType:st.deviceType||'Unknown device', status: status(st, now,s),
       fullscreenUnavailable:st.fullscreenUnavailable===true, failed: isFailed(st), completed:Boolean(st.completedAt), result: result(s, st), events: st.events,
       finalized:Boolean(st.submission?.professorFinalized),
       progress:s.mode==='test'?{question:Math.max(0,(st.questionOrder||s.test.questions.map(q=>q.id)).indexOf(st.progressQuestionId)+1),answered:s.test.questions.filter(q=>{const a=(st.submission?.answers||st.draft||{})[q.id];return typeof a==='string'&&a.trim();}).length,total:s.test.questions.length}:null,
@@ -324,7 +356,7 @@ function privateView(s, now = Date.now()) {
 }
 function studentView(s, st) {
   const internal=result(s,st);const final=internal?{score:internal.score,total:internal.total,percentage:internal.percentage,failed:internal.failed,pending:internal.pending,submittedAt:internal.submittedAt}:null;
-  return { reviewLocked:!!st.reviewLocked&&!st.submission, ...(s.test?{flow:delivery.flow(s,st)}:{}),requireStudentNumber:s.requireStudentNumber!==false,security:effectiveSecurity(s),phase: s.phase, remainingMs:remainingTime(s), mode: s.mode, language:s.language??'en', name: st.name, failed: isFailed(st), completed:Boolean(st.completedAt),terminal:Boolean(st.completedAt||st.submission?.professorFinalized),deadlineAt:s.deadlineAt||null,extensionVersion:s.extensionVersion||0,lastExtension:s.lastExtension?{minutes:s.lastExtension.minutes}:null,
+  return { reviewLocked:!!st.reviewLocked&&!st.submission, ...(s.test?{flow:delivery.flow(s,st)}:{}),requireStudentNumber:s.requireStudentNumber!==false,security:effectiveSecurity(s),phase: s.phase, remainingMs:s.phase==='paused'&&s.remainingMs!=null?Math.max(0,s.remainingMs-(s.overrunMs||0)+(st.extraMinutes||0)*60000):remainingTime({...s,deadlineAt:studentDeadline(s,st)}), mode: s.mode, language:s.language??'en', name: st.name, failed: isFailed(st), completed:Boolean(st.completedAt),terminal:Boolean(st.completedAt||st.submission?.professorFinalized),deadlineAt:studentDeadline(s,st),extensionVersion:(s.extensionVersion||0)+(st.extraVersion||0),lastExtension:st.lastExtension?.at>(s.lastExtension?.at||0)?{minutes:st.lastExtension.minutes}:s.lastExtension?{minutes:s.lastExtension.minutes}:null,
     test: s.test && s.phase === 'running' && !st.submission ? { title: s.resultTitle || s.test.title,
       questions: delivery.visibleQuestions(s,st).map(id=>s.test.questions.find(q=>q.id===id)).map(q => ({ id: q.id, type:q.type || 'mc', points:q.points??1,text: q.text, ...(q.image?{image:q.image}:{}), ...(grading.textQuestion(q) ? {} : {options:st.optionOrder?.[q.id]?st.optionOrder[q.id].map(id=>q.options.find(o=>o.id===id)):q.options}) })) } : null,
     ...(final && !final.failed && s.showCorrections===true?{corrections:incorrectAnswers(s,st)}:{}),
