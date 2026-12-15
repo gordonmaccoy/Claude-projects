@@ -6,6 +6,7 @@ const {chromium}=require('playwright');
  try{
   const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.setContent('<section id="one"></section><section id="two"></section>');
+  await page.addScriptTag({path:path.resolve('public/monitoring.js')});
   await page.addScriptTag({path:path.resolve('public/live-results.js')});
   await page.evaluate(()=>{
    const students=[{id:'a',name:'Alex',number:'1',deviceType:'iPad',result:null},{id:'b',name:'Beth',number:'2',result:null}];

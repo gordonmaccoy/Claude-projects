@@ -12,7 +12,7 @@ test('quiz classroom puts the theme and live-activity switch in one header contr
  assert.match(controls,/<input id="class-live-activity" type="checkbox" role="switch" checked>/);
  assert.match(controls,/Show live activity/);
  assert.equal((html.match(/id="class-live-activity"/g)||[]).length,1);
- assert.match(html,/classroom\.css\?v=compact-class-header/);
+ assert.match(html,/classroom\.css\?v=quiz-controls/);
 });
 test('quiz lobby header and unexpanded QR use the Game classroom dimensions',()=>{
  const quiz=publicFile('classroom.css'),game=publicFile('game-classroom-lobby.css');

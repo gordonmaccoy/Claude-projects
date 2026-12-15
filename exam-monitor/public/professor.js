@@ -465,8 +465,56 @@ function renderProfessorTimer(){
 setInterval(renderProfessorTimer,500);
 for(const id of ['launch-show-names','launch-show-scores-live'])$(id).onchange=()=>{if(current)renderDashboard();};
 function appendDeviceLabel(cell,student){const label=document.createElement('small');label.className='student-device-label';label.textContent=student.deviceType||'Unknown device';label.title='Estimated device type reported by the browser';cell.append(label);}
+function monitoringDetails(student){
+  const rows=monitoringIncidents(student.events);
+  const details=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('ul');
+  details.dataset.studentId=student.id;
+  const labels=['Information','Low confidence','Priority review'];
+  const names={'review-attempt':'Reviewed','practice-attempt':'Test student','real-attempt':'Included in class','extend-attempt':'Time added',disconnected:'Connection lost',reconnected:'Reconnected','fullscreen-unavailable':'Fullscreen unavailable','focus-lost':'Browser focus lost',hidden:'Page hidden or exited',visible:'Page visible','fullscreen-exit':'Exited fullscreen','fullscreen-entered':'Entered fullscreen','lock-attempt':'Locked for review','unlock-attempt':'Unlocked'};
+  const dot=['🟢','🟡','🔴'];
+  summary.textContent=[2,1,0].map(i=>{
+    const count=rows.filter(row=>row.level===i).length;
+    return count?dot[i]+' '+t(labels[i])+' ('+count+')':'';
+  }).filter(Boolean).join(' · ')||t('{count} monitoring events',{count:0});
+  const hidden=rows.filter(x=>x.type==='hidden');
+  const total=hidden.reduce((n,x)=>n+(x.duration||0),0);
+  const info=document.createElement('p');
+  info.textContent=[student.deviceType,student.browser?t(student.browser):null,t('Time hidden')+' · '+monitoringDuration(total),hidden.some(x=>x.duration==null)?t('Incomplete intervals excluded'):''].filter(Boolean).join(' · ');
+  details.append(info);
+  for(const row of rows){
+    const li=document.createElement('li');
+    const duration=['focus-lost','hidden','disconnected'].includes(row.type)?row.duration==null?t('No return recorded'):monitoringDuration(row.duration):'';
+    const label=[t(names[row.type]||row.type),row.count?'×'+row.count:'',
+      row.type==='disconnected'&&row.duration!=null?t('Reconnected')+' '+new Date(row.at+row.duration).toLocaleTimeString():'',
+      row.minutes?'+'+row.minutes+' min':'',row.reason].filter(Boolean).join(' · ');
+    for(const value of [new Date(row.at).toLocaleTimeString(),dot[row.level]+' '+t(labels[row.level]),label,duration]){
+      const part=document.createElement('span');
+      part.textContent=value;
+      li.append(part);
+    }
+    list.append(li);
+  }
+  details.append(summary,list);
+  return details;
+}
+function attemptControl(session,student,verb,label,identity){
+  const control=button(label,async()=>{
+    if(verb==='remove'&&!confirm(identity+' — '+t('Exclude this attempt and its scores from this quiz? You can restore it until the quiz ends.')))return;
+    if(verb==='lock'&&!confirm(identity+' — '+t('Show Call professor on this device? The quiz timer will continue.')))return;
+    if(verb==='practice'&&!confirm(identity+' — '+t('Mark as Test Student? This attempt will be excluded from class results.')))return;
+    const body={studentId:student.id,count:student.events?.length};
+    updateSession(await api('/sessions/'+session.id+'/'+verb+'-attempt','POST',body));
+  },verb==='remove'?'danger':'');
+  control.title=t(verb==='remove'?'Remove attempt':label)+' · '+identity;
+  control.setAttribute('aria-label',control.title);
+  control.style.cssText='padding:4px 9px;margin:2px 8px 4px 0;min-height:28px;font-size:14px';
+  return control;
+}
 function renderTable(container, session, visibility=null) {
-  const isLaunch=container.id==='live-students'||container.dataset.live==='true';
+  const manage=visibility?.live&&session.mode==='test'&&['waiting','running','paused'].includes(session.phase);
+  const showNumber=session.requireStudentNumber!==false&&visibility?.numbers;
+  const identify=(s,i)=>[showNumber&&s.number,visibility?.names&&s.name].filter(Boolean).join(' · ')||t('Attempt')+' '+(i+1);
+  const isLaunch=visibility?.live||container.id==='live-students'||container.dataset.live==='true';
   const masked=visibility?!visibility.names:isLaunch&&!(container.dataset.live==='true'?container.closest('.session-group').querySelector('[data-show-names]').checked:$('launch-show-names').checked);
   const showScores=visibility?visibility.scores:!isLaunch||(container.dataset.live==='true'?container.closest('.session-group').querySelector('[data-show-scores]').checked:$('launch-show-scores-live').checked);
   const table = document.createElement('table');
@@ -493,10 +541,44 @@ function renderTable(container, session, visibility=null) {
     const review=document.createElement('td');
     if(s.failed && !s.finalized && (s.result || session.phase==='running')) review.append(button(s.result?t('Override FAIL'):t('Unlock & continue'),()=>unlockStudent(session,s)));
     if(s.failed && !s.result)review.append(button(t('Submit Fail score'),()=>submitFail(session,s),'danger'));
-    const details=document.createElement('details');details.dataset.studentId=s.id; const summary=document.createElement('summary'); summary.textContent=t('{count} monitoring events',{count:s.events.length});if(s.events.length>5)summary.className='monitoring-alert'; details.append(summary);
-    const list=document.createElement('ul'); for (const e of s.events) { const li=document.createElement('li'); li.textContent=`${new Date(e.at).toLocaleTimeString()} · ${e.type}${e.reason ? ` · ${e.reason}` : ''}`; list.append(li); } details.append(list); review.append(details); tr.append(review); tbody.append(tr);
+    const timeline=monitoringDetails(s);
+    if(s.practice)pill.textContent=t('Test student')+' · '+pill.textContent;
+    if(s.extraMinutes)state.append(' +'+s.extraMinutes+' min');
+    const signal=monitoringState(s);
+    if(signal.disconnected)state.append(' · '+t('Disconnected'));
+    if(signal.level)state.append(' · '+t(signal.level===2?'Priority review':'Low confidence'));
+    else if(s.reviewedCount)state.append(' · ✓ '+t('Reviewed'));
+    if(manage){
+      const identity=identify(s,tr.rowIndex<0?tbody.rows.length:tr.rowIndex);
+      if(signal.level)timeline.append(attemptControl(session,s,'review','Mark reviewed',identity));
+      timeline.append(attemptControl(session,s,s.practice?'real':'practice',s.practice?'Include in class':'Test Student',identity));
+      tr.cells[showNumber?0:1].prepend(attemptControl(session,s,'remove','×',identity));
+      if(!s.failed&&!s.result&&session.phase!=='waiting'){
+        if(s.reviewLocked)pill.textContent=t('Locked for review');
+        review.append(attemptControl(session,s,s.reviewLocked?'unlock':'lock',s.reviewLocked?'Unlock':'Lock',identity));
+      }
+    }
+    review.append(timeline); tr.append(review); tbody.append(tr);
+    const expanded=document.createElement('tr'),cell=document.createElement('td');
+    cell.className='incident-panel';
+    expanded.hidden=true;
+    expanded.append(cell);
+    cell.append(...Array.from(timeline.children).filter(el=>el.tagName!=='SUMMARY'));
+    cell.id='incident-'+crypto.randomUUID();
+    timeline.querySelector('summary').setAttribute('aria-controls',cell.id);
+    timeline.addEventListener('toggle',()=>{
+      cell.colSpan=tr.cells.length;
+      expanded.hidden=!timeline.open;
+    });
+    tr.after(expanded);
   }
-  table.append(tbody);if(visibility&&!visibility.names&&!visibility.keepNameColumn)for(const row of table.rows)row.cells[1]?.remove();if(session.requireStudentNumber===false||(visibility&&!visibility.numbers))for(const row of table.rows)row.cells[0]?.remove();container.replaceChildren(table);
+  table.append(tbody);if(visibility&&!visibility.names&&!visibility.keepNameColumn)for(const row of table.rows)row.cells[1]?.remove();if(session.requireStudentNumber===false||(visibility&&!visibility.numbers))for(const row of table.rows)if(!row.cells[0]?.classList.contains('incident-panel'))row.cells[0]?.remove();container.replaceChildren(table);
+  if(manage)session.removedAttempts?.forEach((student,i)=>{
+    const identity=identify(student,i);
+    const line=document.createElement('div');
+    line.append(attemptControl(session,student,'restore','Restore',identity),t('Excluded')+' · '+identity);
+    container.append(line);
+  });
 }
 function detachResultsPanel(){const panel=$('result-detail');if(panel?.parentElement?.id==='result-sessions')$('results').append(panel);}
 function placeResultsPanel(){if(!historySession)return false;const row=[...document.querySelectorAll('.result-session-card')].find(el=>el.dataset.sessionId===historySession.id);if(!row)return false;const panel=$('result-detail');if(row.nextElementSibling!==panel)row.after(panel);return true;}

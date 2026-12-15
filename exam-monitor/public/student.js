@@ -76,12 +76,25 @@ socket.on('disconnect',()=> {
 function setConnected(ok) { for (const el of [els.connDot,els.testConnDot]) { el.classList.toggle('offline',!ok); el.title=ok?t('Connected'):t('Disconnected'); } }
 els.form.onsubmit=async e=> { e.preventDefault(); const b=els.form.querySelector('button'); b.disabled=true; try { await join({name:els.nameInput.value.trim(),number:$('number-input').value.trim()}); } finally { b.disabled=false; } };
 let deliveryRenderKey='';
+socket.on('student:removed',()=>{
+  clearTimeout(draftTimer);
+  if($('submit-dialog').open)$('submit-dialog').close();
+  currentView={...currentView,phase:'removed',reviewLocked:true};
+  securityGuard.update(currentView);
+  $('activity-lock').querySelector('p:last-child').hidden=true;
+  $('activity-lock').hidden=false;
+  $('activity-lock').querySelector('p').textContent=t('Your professor removed this attempt from the quiz.');
+  els.testSection.inert=true;
+});
+const failureText=$('activity-lock').querySelector('p').textContent;
 function showView(view) {
   if(window.examioLanguage.current!==(view.language==='ko'?'ko':'en'))applyStudentLanguage(view.language);
   const nextKey=JSON.stringify([view.flow?.index,view.flow?.locked,view.flow?.lockedIds,view.flow?.readyToSubmit,view.flow?.feedback]);if(nextKey!==deliveryRenderKey){renderedTest=false;deliveryRenderKey=nextKey;}
+  if(currentView?.failed && !view.failed && !view.result && !document.hidden)queueMicrotask(visibility);
+  const resumeDraft=currentView?.reviewLocked && !view.reviewLocked;
   const previousExtension=currentView?.extensionVersion;currentView=view;
   if(previousExtension!==undefined && view.extensionVersion>previousExtension){extensionNoticeUntil=performance.now()+6000;$('time-notice').textContent=t('Your professor extended the time by {minutes} minute.', {minutes:view.lastExtension?.minutes||1});}
-  if((view.result||view.failed||view.phase==='ended'||view.phase==='paused')&&$('submit-dialog').open)$('submit-dialog').close();
+  if((view.result||view.reviewLocked||view.failed||view.phase==='ended'||view.phase==='paused')&&$('submit-dialog').open)$('submit-dialog').close();
   timerSnapshot={deadlineAt:view.deadlineAt,serverNow:view.serverNow,receivedAt:performance.now()};
   if(view.terminal){clearTimeout(draftTimer);clearTimeout(reconnectTimer);connectionNotice.textContent='';if(!view.completed||!completingCalculator)socket.disconnect();}
   securityGuard.update(view);
@@ -94,7 +107,11 @@ function showView(view) {
   const paused=view.phase==='paused'&&!view.result&&!view.completed;
   $('pause-lock').hidden=!paused;
   if(paused)clearTimeout(draftTimer);
-  const locked=Boolean(view.failed && !view.result && view.phase==='running');
+  $('activity-lock').querySelector('p').textContent=view.reviewLocked?t('Your professor has temporarily locked this quiz.'):t(failureText);
+  if(view.reviewLocked)clearTimeout(draftTimer);
+  else if(resumeDraft)draftTimer=setTimeout(uploadDraft,400);
+  const locked=Boolean((view.failed||view.reviewLocked) && !view.result && view.phase==='running');
+  $('activity-lock').querySelector('p:last-child').hidden=false;
   $('activity-lock').hidden=!locked;
   els.calcSection.inert=locked||paused; els.testSection.inert=locked||paused;
   if(!locked && $('student-notice').textContent.startsWith(t('FAIL'))) message('');
@@ -195,22 +212,22 @@ function renderDeliveryControls(view){
 }
 let lastAnsweredQuestion=null;
 async function uploadDraft() {
-  if(!joined || currentView?.failed || currentView?.result || currentView?.phase!=='running' || currentView?.mode!=='test') return;
+  if(!joined || (currentView?.failed||currentView?.reviewLocked) || currentView?.result || currentView?.phase!=='running' || currentView?.mode!=='test') return;
   if(!socket.connected)return;
   const version=updateVersion;const res=await emit('student:draft',{answers:testAnswers,questionId:lastAnsweredQuestion});
   if(currentView?.result||currentView?.terminal)return;
   if(!res.ok && version===updateVersion) message(res.timedOut?t('Answers are saved on this device. Waiting to sync…'):res.error);
-  else if(res.ok && version===updateVersion && !currentView?.failed) message(t('Answers saved.'));
+  else if(res.ok && version===updateVersion && !(currentView?.failed||currentView?.reviewLocked)) message(t('Answers saved.'));
 }
 els.testSubmitBtn.onclick=()=> {
- if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
+ if(securityGuard.blocked()||submitting||(currentView?.failed||currentView?.reviewLocked)||currentView?.result||currentView?.phase!=='running')return;
  const unanswered=currentView.test.questions.map((q,i)=>testAnswers[q.id]?.trim()?null:i+1).filter(n=>n!==null);
  $('submit-warning').textContent=unanswered.length?t(unanswered.length===1?'You have {count} unanswered question ({numbers}). Unanswered questions receive zero points. Submit anyway?':'You have {count} unanswered questions ({numbers}). Unanswered questions receive zero points. Submit anyway?',{count:unanswered.length,numbers:unanswered.join(', ')}):'';
  $('submit-dialog').showModal();
 };
 $('submit-review').onclick=()=> $('submit-dialog').close();
 $('submit-confirm').onclick=async()=>{
- if(securityGuard.blocked()||submitting||currentView?.failed||currentView?.result||currentView?.phase!=='running')return;
+ if(securityGuard.blocked()||submitting||(currentView?.failed||currentView?.reviewLocked)||currentView?.result||currentView?.phase!=='running')return;
  submitting=true;els.testSubmitBtn.disabled=true;$('submit-confirm').disabled=true;clearTimeout(draftTimer);
  const res=await emit('student:submit',{answers:testAnswers});
  submitting=false;els.testSubmitBtn.disabled=false;$('submit-confirm').disabled=false;
@@ -224,12 +241,12 @@ function updateTimer(){
  $('time-left').textContent=remaining<=10?String(remaining):`${Math.floor(remaining/60)}:${String(remaining%60).padStart(2,'0')}`;$('test-timer').classList.toggle('critical',remaining<=10);
  if(performance.now()>extensionNoticeUntil)$('time-notice').textContent=remaining===0?t('Time is up. Submitting your saved answers…'):remaining<=10?t('Submitting automatically in {seconds} seconds.',{seconds:remaining}):remaining<=60?t('One minute or less remains.'):'';
  if(remaining===0){els.testQuestions.inert=true;els.testSubmitBtn.disabled=true;if(socket.connected&&!timerSyncing){timerSyncing=true;emit('student:sync',{}).then(r=>{timerSyncing=false;if(r.view)showView(r.view);});}}
- else{els.testQuestions.inert=!!currentView?.failed||securityGuard.blocked();els.testSubmitBtn.disabled=submitting||securityGuard.blocked();}
+ else{els.testQuestions.inert=!!(currentView?.failed||currentView?.reviewLocked)||securityGuard.blocked();els.testSubmitBtn.disabled=submitting||securityGuard.blocked();}
 }
 setInterval(updateTimer,250);
-async function visibility() { if(!joined || currentView?.result || currentView?.phase==='ended' || !socket.connected) return; const res=await emit('student:visibility',{visible:!document.hidden}); if(res.view)showView(res.view);if(!res.ok && !res.timedOut && !currentView?.terminal) message(res.error); }
+async function visibility() { if(!joined || currentView?.result || currentView?.phase==='removed' || currentView?.phase==='ended' || !socket.connected) return; const res=await emit('student:visibility',{visible:!document.hidden}); if(res.view)showView(res.view);if(!res.ok && !res.timedOut && !currentView?.terminal) message(res.error); }
 document.addEventListener('visibilitychange',visibility);
-window.addEventListener('pagehide',()=> { if(joined && !currentView?.result && currentView?.phase!=='ended') socket.emit('student:visibility',{visible:false},()=>{}); });
+window.addEventListener('pagehide',()=> { if(joined && !currentView?.result && currentView?.phase!=='removed' && currentView?.phase!=='ended') socket.emit('student:visibility',{visible:false},()=>{}); });
 setInterval(()=> { if(joined&&!currentView?.terminal) { visibility(); if(currentView?.mode==='test' && !currentView?.result) uploadDraft(); } },3000);
 if(!sessionId) { showJoinError('Scan your professor’s QR code to join.');els.form.querySelector('button').disabled=true; }
 // --- Calculator ---
@@ -370,7 +387,7 @@ function evaluate() {
 
 els.keys.addEventListener('click', (e) => {
   const btn = e.target.closest('button.key');
-  if (!btn || currentView?.failed || currentView?.phase!=='running') return;
+  if (!btn || ((currentView?.failed||currentView?.reviewLocked)||currentView?.reviewLocked) || currentView?.phase!=='running') return;
   const action = btn.dataset.action;
   switch (action) {
     case 'num':         appendNum(btn.dataset.value); break;
@@ -386,7 +403,7 @@ els.keys.addEventListener('click', (e) => {
 
 // Basic keyboard support for desktop testing.
 document.addEventListener('keydown', (e) => {
-  if (els.calcSection.hidden || currentView?.failed || currentView?.phase!=='running') return;
+  if (els.calcSection.hidden || ((currentView?.failed||currentView?.reviewLocked)||currentView?.reviewLocked) || currentView?.phase!=='running') return;
   const k = e.key;
   if (/^[0-9]$/.test(k))         { appendNum(k); e.preventDefault(); return; }
   if (k === '.')                 { appendDot(); e.preventDefault(); return; }

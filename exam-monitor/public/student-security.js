@@ -56,7 +56,7 @@ window.examioStudentSecurity=function({document,window,root,button,status,report
  });
  return {blocked,syncFullscreen(){if(wantsFullscreen())report(document.fullscreenElement?'fullscreen-entered':'fullscreen-exit');},update(view){
   const wasFocus=enabled('focusVisibility'),wasFullscreen=wantsFullscreen();
-  active=view?.phase==='running'&&!view.failed&&!view.result&&!view.completed&&!view.terminal;
+  active=view?.phase==='running'&&!view.reviewLocked&&!view.failed&&!view.result&&!view.completed&&!view.terminal;
   testActive=active&&view.mode==='test';policy=view?.security||{};
   root.classList.toggle('test-copy-guard',testActive&&enabled('textSelection'));
   // Reset baselines without reporting changes caused by inactive screens or policy changes.

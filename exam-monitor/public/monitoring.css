@@ -1,0 +1,25 @@
+table td.incident-panel {
+  padding: 18px 22px;
+  background: color-mix(in srgb, #418af0 6%, transparent);
+  border-inline-start: 3px solid #367ad4;
+  font-size: 1rem;
+  line-height: 1.5;
+  text-align: start;
+  white-space: normal;
+}
+.incident-panel p { margin: 0; font-weight: 600; color: inherit; }
+.incident-panel ul { padding: 0; margin: .65rem 0; list-style: none; }
+.incident-panel li {
+  display: grid;
+  grid-template-columns: 8rem 13rem minmax(0, 1fr) minmax(5rem, auto);
+  align-items: center;
+  gap: .5rem 1rem;
+  padding: .65rem 0;
+  border-top: 1px solid color-mix(in srgb,currentColor 16%,transparent);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.incident-panel li span:last-child { text-align: end; font-weight: 600; }
+@media (max-width: 850px) {
+  .incident-panel li { grid-template-columns: 1fr 1fr; }
+}

@@ -85,7 +85,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
   async function broadcast(s) {
     changed(`professor:${s.id}`, 'professor:update', exam.privateView(s),true);
     changed(`display:${s.id}`, 'display:update', exam.publicView(s),true);
-    for (const st of s.students) changed(`student:${s.id}:${st.id}`, 'student:update', exam.studentView(s, st),true);
+    for (const st of [...s.students,...(s.practiceAttempts||[])]) changed(`student:${s.id}:${st.id}`, 'student:update', exam.studentView(s, st),true);
   }
   const grader=require('./grading-worker').createGradingWorker({store,grade:(...args)=>require('./ai-usage').withAIUsage(store,()=>gradeShortAnswer(...args)),broadcast});
   const queueGrading=s=>{if(s.gradingPending)void grader.process(s.id).catch(()=>console.error('Short-answer grading retry delayed'));};
@@ -249,10 +249,11 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     res.json({ ok: true });
   }));
   api.post('/sessions/:id/extend',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session,result}=await store.mutate(req.params.id,s=>{try{exam.extend(s,req.user.id,1);return null;}catch(e){return {error:e.message};}});await broadcast(session);if(result?.error)return res.status(409).json({error:result.error});res.json(await decorate(session,req));}));
-  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
+  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question','review-attempt','practice-attempt','real-attempt','lock-attempt','unlock-attempt','remove-attempt','restore-attempt']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
     await owned(req.params.id, req.user);
     const { session } = await store.mutate(req.params.id, s => {
       if (s.ownerId !== req.user.id) throw new Error('Session not found');
+      if(action.endsWith('-attempt'))exam.reviewAttempt(s,req.body.studentId,req.user.id,action,Date.now(),req.body);
       if(action==='next-question')exam.advanceQuestion(s,req.user.id,req.body.questionIndex);
       if (action === 'start') exam.start(s);
       if (action === 'pause') exam.pause(s,req.user.id);
@@ -262,12 +263,17 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       if (action === 'override') exam.override(s, req.body.studentId, req.user.id, req.body.reason);
     });
     await broadcast(session);queueGrading(session);
+    if(action==='remove-attempt'){
+      const room='student:'+session.id+':'+req.body.studentId;
+      sent.delete(room);
+      io.to(room).emit('student:removed');
+    }
     if(action==='finalize-fail') {
       for(const client of io.sockets.sockets.values())if(client.data.student?.sessionId===session.id && client.data.student.studentId===req.body.studentId){client.emit('student:finished',studentWireView(session,exam.student(session,req.body.studentId)));client.disconnect(true);}
     }
     res.json(await decorate(session, req));
   }));
-  api.get('/sessions/:id/details',wrap(async(req,res)=>{const session=await owned(req.params.id,req.user);if(session.mode!=='test')return res.status(400).json({error:'Only tests have detailed results.'});res.set('Cache-Control','private, no-store');res.json(req.query.live==='1'?{phase:session.phase,questions:session.test.questions.map(q=>q.text),questionDetails:session.test.questions,summaryStudents:exam.privateView(session).students,students:exam.detailedResults(session)}:exam.detailedResults(session));}));
+  api.get('/sessions/:id/details',wrap(async(req,res)=>{const session=await owned(req.params.id,req.user);if(session.mode!=='test')return res.status(400).json({error:'Only tests have detailed results.'});res.set('Cache-Control','private, no-store');res.json(req.query.live==='1'?{phase:session.phase,questions:session.test.questions.map(q=>q.text),questionDetails:session.test.questions,summaryStudents:exam.privateView(session).students,students:exam.detailedResults(session).filter((_,i)=>!session.students[i].practice)}:exam.detailedResults(session).filter((_,i)=>!session.students[i].practice));}));
   api.get('/sessions/:id/export', wrap(async (req, res) => {
     const original = await owned(req.params.id, req.user);
     if (original.mode !== 'test') return res.status(400).json({ error: 'Calculator sessions have no test scores to export.' });
@@ -348,7 +354,17 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         exam.sweep(s);
         let result;try{result=exam.join(s,input);}catch(e){return {joinError:e.message};}
         const student=exam.student(s,result.studentId);
+        const at=Date.now();
         student.connectionId=socket.id;
+        if(s.mode==='test' && !student.submission){
+          const agent=socket.handshake.headers['user-agent']||'';
+          student.browser=/Edg/i.test(agent)?'Edge':/Firefox|FxiOS/i.test(agent)?'Firefox':/SamsungBrowser/i.test(agent)?'Samsung Internet':/Chrome|CriOS/i.test(agent)?'Chrome':/Safari/i.test(agent)?'Safari':'Unknown browser';
+          if(student.disconnectedAt){
+            if(student.events.length<1000)student.events.push({type:'reconnected',at});
+            delete student.disconnectedAt;
+          }
+        }
+
         if(s.phase!=='ended'&&!student.submission&&!student.completedAt)student.deviceType=deviceType(socket.handshake.headers['user-agent'],input.deviceHints);
         return result;
       });
@@ -370,7 +386,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         exam.sweep(s,now);
         if(s.phase==='ended')return {closed:true};
         if(exam.student(s,identity.studentId).submission?.professorFinalized)return {blocked:true};
-        if(!allowLocked && exam.isFailed(exam.student(s,identity.studentId))) return {blocked:true};
+        if(!allowLocked && (exam.isFailed(exam.student(s,identity.studentId))||exam.student(s,identity.studentId).reviewLocked)) return {blocked:true};
         return fn(s, identity.studentId,now);
       });
       await broadcast(session);queueGrading(session);
@@ -392,7 +408,21 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     on('student:next-question',({questionId})=>studentMutation((s,id)=>exam.nextQuestion(s,id,questionId)));
     on('student:complete-calculator',()=>studentMutation((s,id,now)=>exam.completeCalculator(s,id,now)));
     on('student:submit', ({ answers }) => studentMutation((s, id, now) => exam.submit(s, id, answers,now)));
-    // Connection loss alone is not student activity and does not change monitoring status.
+    // Transport loss says nothing about page visibility or misconduct.
+    socket.on('disconnect',async()=>{
+      const identity=socket.data.student;
+      if(!identity||!server.listening)return;
+      try{
+        const {session,result}=await store.mutate(identity.sessionId,(s,at=Date.now())=>{
+          const st=s.students.find(x=>x.id===identity.studentId);
+          if(!st||st.connectionId!==socket.id||st.submission||s.mode!=='test'||s.phase==='ended')return false;
+          st.disconnectedAt=at;
+          if(st.events.length<1000)st.events.push({type:'disconnected',at});
+          return true;
+        });
+        if(result)await broadcast(session);
+      }catch{console.warn('Could not record connection interruption');}
+    });
 
   });
   let sweeping = false;
