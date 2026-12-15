@@ -20,7 +20,7 @@
    const stats=node('div',null,'result-stats live-result-stats');
    for(const [label,value]of [['Students',students.length],['Still to submit',students.filter(student=>!student.result).length]]){const cell=node('div');cell.append(node('span',t(label)),node('strong',String(value)));stats.append(cell);}host.append(stats);
    const content=node('div',null,'table-wrap');host.append(content);
-   if(s.view==='summary')renderSummary(content,{...session,students},{names:s.names,numbers:s.numbers,scores:s.scores,keepNameColumn:true});
+   if(s.view==='summary')renderSummary(content,{...session,students},{names:s.names,numbers:s.numbers,scores:s.scores,keepNameColumn:true,live:true});
    else if(!data)content.textContent=t('Loading live results…');
    else{
     const table=node('table',null,'answer-grid'),header=table.createTHead().insertRow();
@@ -45,11 +45,14 @@
    if(busy||document.hidden||!isVisible())return;busy=true;const version=generation;
    try{await Promise.all([...document.querySelectorAll('[data-live-results]')].map(async host=>{
     const id=host.dataset.liveResults,s=states.get(id);if(!s?.session||!host.isConnected||!host.checkVisibility())return;
-    try{const data=await api('/sessions/'+encodeURIComponent(id)+'/details?live=1');if(version!==generation||!host.isConnected||host.dataset.liveResults!==id)return;
+    const key=s.key;
+    try{const data=await api('/sessions/'+encodeURIComponent(id)+'/details?live=1');if(key!==s.key||version!==generation||!host.isConnected||host.dataset.liveResults!==id)return;
      const signature=JSON.stringify(data);if(signature!==s.signature||s.error){s.data=data;s.signature=signature;s.error=false;draw(host,s.session);}
     }catch{if(version===generation&&host.isConnected){s.error=true;draw(host,s.session);}}
    }));}finally{busy=false;}
   }
-  return {mount(host,session){const s=state(session);s.session=session;draw(host,session);},refresh,reset(){generation++;states.clear();document.querySelectorAll('[data-live-results]').forEach(host=>host.replaceChildren());}};
+  return {mount(host,session){const s=state(session);const key=JSON.stringify(session.students.map(x=>[x.id,x.reviewLocked,x.failed,!!x.result]));
+   if(key!==s.key){s.data=null;s.signature=null;s.key=key;}
+   s.session=session;draw(host,session);},refresh,reset(){generation++;states.clear();document.querySelectorAll('[data-live-results]').forEach(host=>host.replaceChildren());}};
  };
 })(window);

@@ -286,10 +286,11 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     res.json({ ok: true });
   }));
   api.post('/sessions/:id/extend',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session,result}=await store.examChange(req.params.id,req.user.id,'extend',s=>{try{exam.extend(s,req.user.id,1);return null;}catch(e){return {error:e.message};}});await broadcast(session);if(result?.error)return res.status(409).json({error:result.error});res.json(await decorate(session,req));}));
-  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
+  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question','lock-attempt','unlock-attempt','remove-attempt','restore-attempt']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
     await owned(req.params.id, req.user);
     const { session } = await store.examChange(req.params.id,req.user.id,action, s => {
       if (s.ownerId !== req.user.id) throw new Error('Session not found');
+      if(action.endsWith('-attempt'))exam.reviewAttempt(s,req.body.studentId,req.user.id,action);
       if(action==='next-question')exam.advanceQuestion(s,req.user.id,req.body.questionIndex);
       if (action === 'start') exam.start(s);
       if (action === 'pause') exam.pause(s,req.user.id);
@@ -299,6 +300,11 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
       if (action === 'override') exam.override(s, req.body.studentId, req.user.id, req.body.reason);
     });
     await broadcast(session);queueGrading(session);
+    if(action==='remove-attempt'){
+      const room='student:'+session.id+':'+req.body.studentId;
+      sent.delete(room);
+      io.to(room).emit('student:removed');
+    }
     if(action==='finalize-fail') {
       const student=exam.student(session,req.body.studentId);
       const client=io.sockets.sockets.get(student.connectionId);
@@ -440,7 +446,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
         if(!ackOnly)targets.get(s)?.add(identity.studentId);
         if(s.phase==='ended')return {closed:!allowLocked};
         if(exam.student(s,identity.studentId).submission?.professorFinalized)return {blocked:true};
-        if(!allowLocked && exam.isFailed(exam.student(s,identity.studentId))) return {blocked:true};
+        if(!allowLocked && (exam.isFailed(exam.student(s,identity.studentId))||exam.student(s,identity.studentId).reviewLocked)) return {blocked:true};
         if (!write) return fn(s, identity.studentId,now);
         const st = exam.student(s, identity.studentId);
         const revision = st.draftRevision || 0;

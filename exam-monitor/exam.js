@@ -80,8 +80,9 @@ function join(s, input, now = Date.now()) {
   const number = s.requireStudentNumber===false ? 'guest-'+token() : typeof input.number === 'string' ? input.number.trim() : '';
   if (s.requireStudentNumber!==false&&!/^[0-9]{1,64}$/.test(number)) throw new Error('Student number must contain digits only (0–9)');
   if (!name || name.length > 80 || !number || number.length > 64 || /[\x00-\x1f]/.test(name + number)) throw new Error('Student number and name are required (maximum 64 / 80 characters)');
+  if (s.removedAttempts?.some(x=>x.number===number))throw Error('Attempt removed. Ask your professor to restore it.');
   if (s.students.some(x => x.number === number)) throw new Error('Student number already joined. Resume on the original browser or ask your professor.');
-  if (s.students.length >= 1000) throw new Error('Classroom is full');
+  if (s.students.length+(s.removedAttempts?.length||0) >= 1000) throw new Error('Classroom is full');
   const resumeToken = input.resumeToken || token();
   const st = { id: token(), tokenHash: hash(resumeToken), number, name, visible: true, lastSeen: now,
     hiddenSince: null, failedAt: null, overrideAt: null, draft: {}, submission: null, events: [] };
@@ -104,7 +105,7 @@ function sweep(s, now = Date.now()) {
   const cutoff=s.deadlineAt && now>=s.deadlineAt?s.deadlineAt:now;
   const {inactivityFail} = effectiveSecurity(s);
   for (const st of s.students) {
-    if (inactivityFail && !st.completedAt && !st.submission && !isFailed(st) && st.hiddenSince !== null && cutoff - st.hiddenSince > 5000) {
+    if (inactivityFail && !st.reviewLocked && !st.completedAt && !st.submission && !isFailed(st) && st.hiddenSince !== null && cutoff - st.hiddenSince > 5000) {
       st.failedAt = cutoff; st.overrideAt = null;
       st.events.push({ type: 'fail', at: cutoff, hiddenSince: st.hiddenSince });
       changed = true;
@@ -112,7 +113,7 @@ function sweep(s, now = Date.now()) {
   }
   if(s.deadlineAt && now>=s.deadlineAt){
     for(const st of s.students)if(!st.submission){const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:s.deadlineAt,autoSubmitted:true};st.draft={};if(effectiveSecurity(s).enabled)st.events.push({type:'time-expired',at:s.deadlineAt});}
-    s.phase='ended';s.endedAt=s.deadlineAt;grading.prepare(s);changed=true;
+    finishAttempts(s);s.phase='ended';s.endedAt=s.deadlineAt;grading.prepare(s);changed=true;
   }
   return changed;
 }
@@ -146,8 +147,12 @@ function visibility(s, id, visible, now = Date.now()) {
   if (typeof visible !== 'boolean') throw new Error('Invalid visibility');
   sweep(s, now); // evaluate the elapsed interval BEFORE a return clears it
   const st = student(s, id);
-  if (st.completedAt || st.submission || s.phase === 'ended') return;
+  if (st.reviewLocked || st.completedAt || st.submission || s.phase === 'ended') return;
   const security=effectiveSecurity(s);
+  if(st.awaitingVisible){
+    if(!visible)return;
+    delete st.awaitingVisible;
+  }
   const wasVisible = st.visible;
   if (s.phase==='running'&&!isFailed(st)&&security.tabVisibility&&st.visible !== visible)recordMonitoring(st,{type:visible?'visible':'hidden',at:now});
   if (st.visible !== visible) st.lastSeen = now;
@@ -159,7 +164,7 @@ function visibility(s, id, visible, now = Date.now()) {
 function securityEvent(s,id,type,now=Date.now()){
  if(!['focus-lost','focus-returned','fullscreen-entered','fullscreen-exit','fullscreen-unavailable'].includes(type))throw Error('Invalid security event');
  const st=student(s,id),security=effectiveSecurity(s);
- if(s.phase!=='running'||st.completedAt||st.submission||isFailed(st)||!security.enabled)return;
+ if(st.reviewLocked||s.phase!=='running'||st.completedAt||st.submission||isFailed(st)||!security.enabled)return;
  const focus=type.startsWith('focus-');if(focus?!security.focusVisibility:!(security.fullscreen||security.requireFullscreen))return;
  if(type==='fullscreen-unavailable'){if(!st.fullscreenUnavailable){st.fullscreenUnavailable=true;recordMonitoring(st,{type,at:now});}return;}
  if(type==='fullscreen-entered')st.fullscreenUnavailable=false;
@@ -230,6 +235,7 @@ function submit(s, id, answers, now = Date.now()) {
   if (s.mode !== 'test' || s.phase !== 'running') throw new Error('Test is not running');
   const st = student(s, id);
   if (st.submission) throw new Error('Student already submitted');
+  if(st.reviewLocked)throw Error('Attempt locked');
   const valid = delivery.mergedAnswers(s,st,answers);
   if(delivery.sequential(s)&&!delivery.flow(s,st).readyToSubmit)throw Error('Complete the questions before submitting');
   sweep(s, now);
@@ -238,7 +244,7 @@ function submit(s, id, answers, now = Date.now()) {
   st.draft = {};grading.prepare(s);
   return result(s, st);
 }
-function end(s,now=Date.now()){sweep(s,now);for(const st of s.students){if(st.submission)continue;const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,autoSubmitted:true};st.draft={};}s.phase='ended';s.endedAt=now;grading.prepare(s);}
+function end(s,now=Date.now()){sweep(s,now);for(const st of s.students){if(st.submission)continue;const answers=validateAnswers(s,st.draft||{});st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,autoSubmitted:true};st.draft={};}finishAttempts(s);s.phase='ended';s.endedAt=now;grading.prepare(s);}
 function progress(s,id,questionId) {
  const st=student(s,id);
  if(s.mode!=='test'||s.phase!=='running'||st.submission||isFailed(st))throw new Error('Invalid progress state');
@@ -254,6 +260,38 @@ function finalizeFail(s,id,professorId,reason,now=Date.now()) {
  st.submission={receiptId:token(),answers,originalScore:scoreAnswers(s.test,answers),submittedAt:now,professorFinalized:true};st.draft={};
  grading.prepare(s);st.events.push({type:'fail-submitted',at:now,professorId,reason:reason.trim()});
 }
+function finishAttempts(s){
+  for(const removed of s.removedAttempts||[]){
+    delete removed.tokenHash;
+    delete removed.connectionId;
+  }
+}
+function reviewAttempt(s, id, actor, action, now=Date.now()){
+  if(actor!==s.ownerId || s.mode!=='test' || !['waiting','running','paused'].includes(s.phase) ||
+     (s.phase==='running' && s.deadlineAt && now>=s.deadlineAt))throw Error('Quiz is no longer available');
+  if(action==='restore-attempt'){
+    const st=s.removedAttempts?.find(x=>x.id===id);
+    if(!st || s.students.some(x=>x.id===id||x.number===st.number))throw Error('Cannot restore this attempt');
+    s.removedAttempts.splice(s.removedAttempts.indexOf(st),1);
+    resetPresence(st);
+    st.events.push({type:action,at:now,professorId:actor});
+    s.students.push(st);
+    return;
+  }
+  const st=student(s,id);
+  if(action==='remove-attempt'){
+    (s.removedAttempts??=[]).push(st);
+    s.students.splice(s.students.indexOf(st),1);
+  }else{
+    if(s.phase==='waiting'||st.submission||isFailed(st))throw Error('Attempt cannot be locked or unlocked');
+    if(action==='lock-attempt'&&!st.reviewLocked)st.reviewLocked=true;
+    else if(action==='unlock-attempt'&&st.reviewLocked){delete st.reviewLocked;resetPresence(st);}
+    else throw Error('Review state changed. Refresh the quiz.');
+    st.hiddenSince=null;
+  }
+  st.events.push({type:action,at:now,professorId:actor});
+}
+function resetPresence(st){st.hiddenSince=null;st.visible=true;st.focused=true;}
 function override(s, id, professorId, reason, now = Date.now()) {
   if (s.ownerId !== professorId) throw new Error('Session not found');
   const st = student(s, id);
@@ -262,11 +300,13 @@ function override(s, id, professorId, reason, now = Date.now()) {
   if(!st.submission && s.phase!=='running')throw new Error('Session ended; continuation is unavailable');
   if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw new Error('Override reason required (maximum 500 characters)');
   st.overrideAt = now;
+  if(!st.visible)st.awaitingVisible=true;
+  resetPresence(st);
   // Forgive the existing interval; any later hidden transition can create a new incident.
   st.hiddenSince = null;
   st.events.push({ type: 'override', at: now, professorId, reason: reason.trim() });
 }
-function status(st, now,s) { if(st.completedAt)return 'completed'; if(st.submission) return isFailed(st)?'red':'green';const security=effectiveSecurity(s);if(!security.enabled)return 'green';return isFailed(st)||(security.tabVisibility&&!st.visible)||(security.focusVisibility&&st.focused===false)?'red':'green'; }
+function status(st, now,s) { if(st.reviewLocked&&!st.submission)return 'green'; if(st.completedAt)return 'completed'; if(st.submission) return isFailed(st)?'red':'green';const security=effectiveSecurity(s);if(!security.enabled)return 'green';return isFailed(st)||(security.tabVisibility&&!st.visible)||(security.focusVisibility&&st.focused===false)?'red':'green'; }
 function publicView(s, now = Date.now()) {
   return { roomName:s.roomName||null,title: s.resultTitle || s.test?.title || 'Classroom calculator', language:s.language??'en', phase: s.phase,remainingMs:remainingTime(s,now),calculator:s.mode==='calculator'&&!s.resultTitle,deadlineAt:s.deadlineAt||null,
     students: s.students.map(st => ({ name: st.name, fullscreen:effectiveSecurity(s).fullscreen&&st.fullscreen===true, submitted:Boolean(st.submission||st.completedAt),status: isFailed(st)?'failed':st.completedAt?'completed':st.submission?'submitted':status(st,now,s) })) };
@@ -275,7 +315,8 @@ function privateView(s, now = Date.now()) {
   return { folderId:s.test?.folderId||null,onlyOneAttempt:!!s.onlyOneAttempt,immediateFeedback:!!s.immediateFeedback,showCorrections:s.showCorrections===true, id: s.id, deliveryType:delivery.type(s),requireStudentNumber:s.requireStudentNumber!==false,teacherQuestion:s.teacherQuestion||0,questionCount:s.test?.questions.length||0, security:effectiveSecurity(s),roomName:s.roomName||null,mode: s.mode, language:s.language??'en', title: s.resultTitle || s.test?.title || 'Classroom calculator', phase: s.phase,
     remainingMs:remainingTime(s,now),durationMinutes:s.durationMinutes||0,deadlineAt:s.deadlineAt||null,showScores:s.showScores!==false,shuffleAnswers:effectiveSecurity(s).enabled&&!!s.shuffleAnswers,extensionVersion:s.extensionVersion||0,
     createdAt: s.createdAt, startedAt: s.startedAt, endedAt: s.endedAt, displayToken: s.displayToken,
-    students: s.students.map(st => ({ id: st.id, number: st.number, name: st.name, deviceType:st.deviceType||'Unknown device', status: status(st, now,s),
+    removedAttempts:s.phase==='ended'?[]:(s.removedAttempts||[]).map(({id,name,number})=>({id,name,number})),
+    students: s.students.map(st => ({ reviewLocked:!!st.reviewLocked&&!st.submission,id: st.id, number: st.number, name: st.name, deviceType:st.deviceType||'Unknown device', status: status(st, now,s),
       fullscreenUnavailable:st.fullscreenUnavailable===true, failed: isFailed(st), completed:Boolean(st.completedAt), result: result(s, st), events: st.events,
       finalized:Boolean(st.submission?.professorFinalized),
       progress:s.mode==='test'?{question:Math.max(0,(st.questionOrder||s.test.questions.map(q=>q.id)).indexOf(st.progressQuestionId)+1),answered:s.test.questions.filter(q=>{const a=(st.submission?.answers||st.draft||{})[q.id];return typeof a==='string'&&a.trim();}).length,total:s.test.questions.length}:null,
@@ -283,7 +324,7 @@ function privateView(s, now = Date.now()) {
 }
 function studentView(s, st) {
   const internal=result(s,st);const final=internal?{score:internal.score,total:internal.total,percentage:internal.percentage,failed:internal.failed,pending:internal.pending,submittedAt:internal.submittedAt}:null;
-  return { ...(s.test?{flow:delivery.flow(s,st)}:{}),requireStudentNumber:s.requireStudentNumber!==false,security:effectiveSecurity(s),phase: s.phase, remainingMs:remainingTime(s), mode: s.mode, language:s.language??'en', name: st.name, failed: isFailed(st), completed:Boolean(st.completedAt),terminal:Boolean(st.completedAt||st.submission?.professorFinalized),deadlineAt:s.deadlineAt||null,extensionVersion:s.extensionVersion||0,lastExtension:s.lastExtension?{minutes:s.lastExtension.minutes}:null,
+  return { reviewLocked:!!st.reviewLocked&&!st.submission, ...(s.test?{flow:delivery.flow(s,st)}:{}),requireStudentNumber:s.requireStudentNumber!==false,security:effectiveSecurity(s),phase: s.phase, remainingMs:remainingTime(s), mode: s.mode, language:s.language??'en', name: st.name, failed: isFailed(st), completed:Boolean(st.completedAt),terminal:Boolean(st.completedAt||st.submission?.professorFinalized),deadlineAt:s.deadlineAt||null,extensionVersion:s.extensionVersion||0,lastExtension:s.lastExtension?{minutes:s.lastExtension.minutes}:null,
     test: s.test && s.phase === 'running' && !st.submission ? { title: s.resultTitle || s.test.title,
       questions: delivery.visibleQuestions(s,st).map(id=>s.test.questions.find(q=>q.id===id)).map(q => ({ id: q.id, type:q.type || 'mc', points:q.points??1,text: q.text, ...(q.image?{image:q.image}:{}), ...(grading.textQuestion(q) ? {} : {options:st.optionOrder?.[q.id]?st.optionOrder[q.id].map(id=>q.options.find(o=>o.id===id)):q.options}) })) } : null,
     ...(final && !final.failed && s.showCorrections===true?{corrections:incorrectAnswers(s,st)}:{}),
@@ -292,5 +333,5 @@ function studentView(s, st) {
     draft: st.submission ? {} : st.draft, result:final && s.showScores===false?{hidden:true,failed:final.failed,submittedAt:final.submittedAt}:final };
 }
 module.exports = { ...delivery,validateTest, newSession, join, student, start, sweep, visibility, submit, override,
-  end,result,correctAnswer,pause,resume,launchOptions,securityEvent,detailedResults,completeCalculator,totalPoints,extend,finalizeFail, progress, scoreAnswers, validateAnswers, publicView, privateView, studentView, hash, isFailed };
+  reviewAttempt,end,result,correctAnswer,pause,resume,launchOptions,securityEvent,detailedResults,completeCalculator,totalPoints,extend,finalizeFail, progress, scoreAnswers, validateAnswers, publicView, privateView, studentView, hash, isFailed };
 

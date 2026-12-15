@@ -1,7 +1,7 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const DAY=86400000;
-const actions=new Set(['start','end','pause','resume','override','finalize-fail','grade-override','trash','archive','unarchive','extend','next-question','rename','download-prepared','email-requested','restore','purge']);
+const actions=new Set(['lock-attempt','unlock-attempt','remove-attempt','restore-attempt','start','end','pause','resume','override','finalize-fail','grade-override','trash','archive','unarchive','extend','next-question','rename','download-prepared','email-requested','restore','purge']);
 async function record(client,actor,action,target){
   if(!actions.has(action)||!actor||!target)throw Error('Invalid audit event');
   await client.query('INSERT INTO onscreen_v2_admin_audit(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)',

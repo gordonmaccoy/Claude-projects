@@ -1,0 +1,37 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const incidents=require('../public/monitoring'),exam=require('../exam');
+test('pair focus events without hiding priority evidence or changing raw records',()=>{
+ const events=['fullscreen-unavailable','focus-lost','hidden','visible','focus-returned','focus-lost','override','focus-returned'].map((type,i)=>({type,at:i*1200}));
+ const rows=incidents(events);
+ assert.deepEqual(rows.map(r=>r.level),[0,1,2,0,1,0,0]);
+ assert.equal(rows[1].duration,3600);
+ assert.equal(rows[4].duration,undefined);
+ assert.equal(events[1].duration,undefined);
+});
+test('review lock, restore, deadline and submission controls',()=>{
+ const quiz=exam.validateTest({title:'Fixture',questions:[{id:'q1',type:'blank',text:'Test',acceptedAnswers:['yes']}]});
+ const s=exam.newSession('owner',quiz);
+ const {studentId:id}=exam.join(s,{name:'Demo',number:'100'});
+ const act=verb=>exam.reviewAttempt(s,id,'owner',verb+'-attempt');
+ exam.start(s);
+ const st=s.students[0];
+ st.visible=st.focused=false;
+ st.draft={q1:'yes'};
+ assert.throws(()=>exam.reviewAttempt(s,id,'other','lock-attempt'));
+ act('lock');
+ assert.throws(()=>exam.submit(s,id,{}),/locked/);
+ assert.equal(exam.studentView(s,st).reviewLocked,true);
+ act('unlock');
+ assert.equal(st.visible&&st.focused,true);
+ assert.deepEqual(st.draft,{q1:'yes'});
+ exam.submit(s,id,{q1:'yes'});
+ act('remove');
+ assert.equal(exam.privateView(s).students.length,0);
+ assert.equal(exam.detailedResults(s).length,0);
+ act('restore');
+ assert.equal(s.students[0].submission.answers.q1,'yes');
+ act('remove');
+ exam.end(s);
+ assert.throws(()=>act('restore'));
+ assert.equal(s.students.length,0);
+});
