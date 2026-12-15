@@ -484,7 +484,14 @@ function monitoringDetails(student){
   for(const row of rows){
     const li=document.createElement('li');
     const duration=['focus-lost','hidden','disconnected'].includes(row.type)?row.duration==null?t('No return recorded'):monitoringDuration(row.duration):'';
-    li.textContent=[new Date(row.at).toLocaleTimeString(),dot[row.level]+' '+t(labels[row.level]),t(names[row.type]||row.type),row.type==='disconnected'&&row.duration!=null?t('Reconnected')+' '+new Date(row.at+row.duration).toLocaleTimeString():'',row.count?'×'+row.count:'',duration,row.minutes?'+'+row.minutes+' min':'',row.reason].filter(Boolean).join(' · ');
+    const label=[t(names[row.type]||row.type),row.count?'×'+row.count:'',
+      row.type==='disconnected'&&row.duration!=null?t('Reconnected')+' '+new Date(row.at+row.duration).toLocaleTimeString():'',
+      row.minutes?'+'+row.minutes+' min':'',row.reason].filter(Boolean).join(' · ');
+    for(const value of [new Date(row.at).toLocaleTimeString(),dot[row.level]+' '+t(labels[row.level]),label,duration]){
+      const part=document.createElement('span');
+      part.textContent=value;
+      li.append(part);
+    }
     list.append(li);
   }
   details.append(summary,list);
@@ -496,12 +503,6 @@ function attemptControl(session,student,verb,label,identity){
     if(verb==='lock'&&!confirm(identity+' — '+t('Show Call professor on this device? The quiz timer will continue.')))return;
     if(verb==='practice'&&!confirm(identity+' — '+t('Mark as Test Student? This attempt will be excluded from class results.')))return;
     const body={studentId:student.id,count:student.events?.length};
-    if(verb==='extend'){
-      const value=prompt(identity+' — '+t('Extra minutes for this student only (1–60)'),'1');
-      if(value===null)return;
-      body.minutes=Number(value);
-      if(!Number.isInteger(body.minutes)||body.minutes<1||body.minutes>60)throw Error(t('Enter 1 to 60 whole minutes.'));
-    }
     updateSession(await api('/sessions/'+session.id+'/'+verb+'-attempt','POST',body));
   },verb==='remove'?'danger':'');
   control.title=t(verb==='remove'?'Remove attempt':label)+' · '+identity;
@@ -551,7 +552,6 @@ function renderTable(container, session, visibility=null) {
       const identity=identify(s,tr.rowIndex<0?tbody.rows.length:tr.rowIndex);
       if(signal.level)timeline.append(attemptControl(session,s,'review','Mark reviewed',identity));
       timeline.append(attemptControl(session,s,s.practice?'real':'practice',s.practice?'Include in class':'Test Student',identity));
-      if(!s.result&&session.durationMinutes&&session.phase!=='waiting')review.append(attemptControl(session,s,'extend','+ Time',identity));
       tr.cells[showNumber?0:1].prepend(attemptControl(session,s,'remove','×',identity));
       if(!s.failed&&!s.result&&session.phase!=='waiting'){
         if(s.reviewLocked)pill.textContent=t('Locked for review');
@@ -559,8 +559,20 @@ function renderTable(container, session, visibility=null) {
       }
     }
     review.append(timeline); tr.append(review); tbody.append(tr);
+    const expanded=document.createElement('tr'),cell=document.createElement('td');
+    cell.className='incident-panel';
+    expanded.hidden=true;
+    expanded.append(cell);
+    cell.append(...Array.from(timeline.children).filter(el=>el.tagName!=='SUMMARY'));
+    cell.id='incident-'+crypto.randomUUID();
+    timeline.querySelector('summary').setAttribute('aria-controls',cell.id);
+    timeline.addEventListener('toggle',()=>{
+      cell.colSpan=tr.cells.length;
+      expanded.hidden=!timeline.open;
+    });
+    tr.after(expanded);
   }
-  table.append(tbody);if(visibility&&!visibility.names&&!visibility.keepNameColumn)for(const row of table.rows)row.cells[1]?.remove();if(session.requireStudentNumber===false||(visibility&&!visibility.numbers))for(const row of table.rows)row.cells[0]?.remove();container.replaceChildren(table);
+  table.append(tbody);if(visibility&&!visibility.names&&!visibility.keepNameColumn)for(const row of table.rows)row.cells[1]?.remove();if(session.requireStudentNumber===false||(visibility&&!visibility.numbers))for(const row of table.rows)if(!row.cells[0]?.classList.contains('incident-panel'))row.cells[0]?.remove();container.replaceChildren(table);
   if(manage)session.removedAttempts?.forEach((student,i)=>{
     const identity=identify(student,i);
     const line=document.createElement('div');

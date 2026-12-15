@@ -38,9 +38,11 @@ const {chromium}=require('playwright'),{PGlite}=require('@electric-sql/pglite'),
  await click('Restore');
  await p.waitForSelector('#activity-lock[hidden]',{state:'attached'});
  assert.equal((await store.getSession(live.id)).students.length,1);
- await click('+ Time');
+ assert.equal(await page.getByText('+ Time',{exact:true}).count(),0);
+ const before=(await store.getSession(live.id)).deadlineAt;
+ await page.locator('#extend-time').click();
  await p.waitForFunction(()=>currentView.extensionVersion===1);
- assert.equal((await store.getSession(live.id)).students[0].extraMinutes,1);
+ assert.equal((await store.getSession(live.id)).deadlineAt,before+60000);
  await p.evaluate(async()=>{await emit('student:visibility',{visible:false});await emit('student:visibility',{visible:true})});
  const timeline=page.locator('.live-results details[data-student-id]:visible').first();
  await timeline.locator('summary').click();
@@ -52,7 +54,9 @@ const {chromium}=require('playwright'),{PGlite}=require('@electric-sql/pglite'),
  await p.evaluate(()=>socket.disconnect());
  await page.getByText(/· Disconnected/).first().waitFor();
  await p.evaluate(()=>{socket.connect()});
- await timeline.getByText(/Reconnected/).first().waitFor();
+ const panel=page.locator('.incident-panel:visible').first();
+ await panel.getByText(/Reconnected/).first().waitFor();
+ assert.ok((await panel.boundingBox()).width>=(await timeline.locator('xpath=ancestor::tr').boundingBox()).width-2);
  await click('Test Student');
  await click('Include in class');
  await click('Test Student');

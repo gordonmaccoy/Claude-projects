@@ -286,7 +286,7 @@ function createApp({ store, verifyUser, config = {}, settingsOptions = {}, admin
     res.json({ ok: true });
   }));
   api.post('/sessions/:id/extend',wrap(async(req,res)=>{await owned(req.params.id,req.user);const {session,result}=await store.examChange(req.params.id,req.user.id,'extend',s=>{try{exam.extend(s,req.user.id,1);return null;}catch(e){return {error:e.message};}});await broadcast(session);if(result?.error)return res.status(409).json({error:result.error});res.json(await decorate(session,req));}));
-  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question','extend-attempt','review-attempt','practice-attempt','real-attempt','lock-attempt','unlock-attempt','remove-attempt','restore-attempt']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
+  for (const action of ['start', 'pause', 'resume', 'end', 'override','finalize-fail','next-question','review-attempt','practice-attempt','real-attempt','lock-attempt','unlock-attempt','remove-attempt','restore-attempt']) api.post(`/sessions/:id/${action}`, wrap(async (req, res) => {
     await owned(req.params.id, req.user);
     const { session } = await store.examChange(req.params.id,req.user.id,action, s => {
       if (s.ownerId !== req.user.id) throw new Error('Session not found');

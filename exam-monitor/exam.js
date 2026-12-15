@@ -302,15 +302,6 @@ function reviewAttempt(s, id, actor, action, now=Date.now(),options={}){
     st.reviewedCount=st.events.length+1;
   }else if(action==='practice-attempt'||action==='real-attempt'){
     st.practice=action==='practice-attempt';
-  }else if(action==='extend-attempt'){
-    const minutes=options.minutes;
-    if(!Number.isInteger(minutes)||minutes<1||minutes>60||st.submission||
-       !(s.phase==='paused'?s.remainingMs!=null:studentDeadline(s,st)>now))throw Error('A timed, unfinished attempt is required');
-    st.extraMinutes=(st.extraMinutes||0)+minutes;
-    st.extraVersion=(st.extraVersion||0)+1;
-    st.lastExtension={minutes,at:now};
-    st.events.push({type:action,at:now,professorId:actor,minutes});
-    return;
   }else if(action==='remove-attempt'){
     (s.removedAttempts??=[]).push(st);
     s.students.splice(s.students.indexOf(st),1);

@@ -42,10 +42,12 @@ test('review lock, restore, deadline and submission controls',()=>{
  exam.start(s,1000);
  return s;
 }
-test('individual time survives a pause after the class deadline and protects both submissions',()=>{
+test('reject new individual extensions and honor existing deadlines',()=>{
  const s=fixture(),[a,b]=s.students;
  a.draft={q1:'yes'};
- exam.reviewAttempt(s,b.id,'owner','extend-attempt',2000,{minutes:2});
+ assert.throws(()=>exam.reviewAttempt(s,b.id,'owner','extend-attempt',2000,{minutes:2}));
+ assert.equal(exam.studentView(s,b).deadlineAt,301000);
+ b.extraMinutes=2; // Existing session from before the individual control was removed.
  assert.equal(exam.studentView(s,b).deadlineAt,421000);
  assert.equal(exam.studentView(s,a).deadlineAt,301000);
  exam.sweep(s,302000);
