@@ -13,6 +13,12 @@ function createSettingsController({store,config={},supportAdminEmail='',adminAll
  router.post('/gradebooks/undo',wrap(async(req,res)=>res.json(await store.undoGradebook(req.user.id))));
  router.get('/gradebooks/undo-status',wrap(async(req,res)=>res.json(await store.gradebookUndoStatus(req.user.id))));
  router.get('/gradebooks/archived',wrap(async(req,res)=>res.json(await store.archivedGradebooks(req.user.id))));
+ router.post('/gradebooks/:id/export',wrap(async(req,res)=>{
+  const ids=req.body?.studentIds;
+  if(!Array.isArray(ids)||!ids.length)throw problem('Select at least one student.',400);
+  const book=await store.getGradebook(req.user.id,req.params.id);
+  res.json({file:require('./gradebook-export').gradebookWorkbook(book,ids).toString('base64')});
+ }));
  router.get('/gradebooks/:id/export',wrap(async(req,res)=>{const book=await store.getGradebook(req.user.id,req.params.id);res.json({file:require('./gradebook-export').gradebookWorkbook(book).toString('base64')});}));
  router.post('/gradebooks/:id/manage',wrap(async(req,res)=>res.json(await store.changeGradebook(req.user.id,req.params.id,req.body||{}))));
  router.post('/gradebooks/:id/results',wrap(async(req,res)=>res.json(await store.sendResultsToGradebook(req.user.id,req.params.id,req.body?.sessionId,req.body?.destination))));

@@ -309,6 +309,8 @@ window.examioKorean = {
   "Difficulty": "난이도",
   "Download Detailed Excel": "상세 결과 Excel 다운로드",
   "Download example test format": "시험 양식 예제 다운로드",
+  "Entire class": "전체 학생",
+  "Individual students": "학생 선택",
   "Download Excel": "Excel 다운로드",
   "Easy": "쉬움",
   "Email": "이메일",

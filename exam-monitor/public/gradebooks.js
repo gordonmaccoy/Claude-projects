@@ -52,7 +52,65 @@ window.createExamioGradebooks=function({api,t=value=>value}){
  let badgeRequest=0;
  async function updateTransferStatus(session){const request=++badgeRequest,badge=$('result-gradebook-status');badge.hidden=true;if($('gradebooks-tab').hidden)return;try{const data=await api('/gradebooks');if(request===badgeRequest)badge.hidden=!data.some(b=>b.assessments?.some(a=>a.sessionId===session.id));}catch{}}
  async function manage(book,action){try{if(action==='delete'&&!confirm(t('Delete gradebook')+' “'+book.name+'”? '+t('This removes its roster and saved grades.')))return;await api('/gradebooks/'+encodeURIComponent(book.id)+'/manage','POST',{action});await load();}catch(error){status.textContent=error.message;}}
- function menu(book){const details=el('details',null,'gradebook-menu'),summary=el('summary','⋯');summary.setAttribute('aria-label',t('Gradebook actions')+' '+book.name);details.append(summary);const items=el('div');items.append(button('Edit',()=>{details.open=false;edit(book);}),button('Edit Class Roster',()=>{details.open=false;editRoster(book);}),button('Duplicate class',()=>{details.open=false;manage(book,'duplicate');}),button('Duplicate Blank Gradebook',()=>{details.open=false;manage(book,'duplicate-blank');}),button('Download Excel',async()=>{details.open=false;try{const data=await api('/gradebooks/'+encodeURIComponent(book.id)+'/export');const bytes=Uint8Array.from(atob(data.file),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=el('a');link.href=url;link.download=book.name.replace(/[<>:"/\\|?*]/g,'_')+'.xlsx';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(error){status.textContent=error.message;}}),button('Archive Gradebook',()=>{details.open=false;manage(book,'archive');}),button('Delete gradebook',()=>{details.open=false;manage(book,'delete');}));details.append(items);return details;}
+ function downloadDialog(book){
+  const modal=el('dialog',null,'gradebook-download'),title=el('h2','Download Excel');
+  title.id='gradebook-download-title';
+  modal.setAttribute('aria-labelledby',title.id);
+  const name=el('p'),list=el('div',null,'download-roster'),message=el('p'),actions=el('div',null,'download-actions');
+  name.textContent=book.name;
+  message.setAttribute('role','status');
+  const selected=new Set();
+  let busy=false;
+  function choice(type,text,id){
+   const label=el('label'),input=el('input'),caption=el('span');
+   input.type=type;
+   caption.textContent=text;
+   label.append(input,caption);
+   if(type==='radio'){
+    input.name='gradebook-scope';
+    modal.append(label);
+   }else{
+    list.append(label);
+    input.onchange=()=>{if(input.checked)selected.add(id);else selected.delete(id);refresh();};
+   }
+   return input;
+  }
+  modal.append(title,name);
+  const all=choice('radio',t('Entire class')),individual=choice('radio',t('Individual students'));
+  all.checked=true;
+  individual.disabled=!book.students.length;
+  for(const st of [...book.students].sort((a,b)=>String(a.number).localeCompare(String(b.number),undefined,{numeric:true}))){
+   choice('checkbox',st.number+(book.showNames===false?'':' · '+st.name),st.id||"number:"+st.number);
+  }
+  const submit=button('Download Excel',download),cancel=button('Cancel',()=>modal.close());
+  function refresh(){
+   list.hidden=all.checked;
+   submit.disabled=busy||(individual.checked&&!selected.size);
+   message.textContent=individual.checked?selected.size+' / '+book.students.length:'';
+  }
+  all.onchange=individual.onchange=refresh;
+  actions.append(submit,cancel);
+  modal.append(list,message,actions);
+  modal.onclose=()=>modal.remove();
+  document.body.append(modal);
+  refresh();
+  modal.showModal();
+  async function download(){
+   if(submit.disabled)return;
+   const ids=individual.checked?[...selected]:null;
+   busy=true;
+   refresh();
+   try{
+    await gradeQueue;
+    const path='/gradebooks/'+encodeURIComponent(book.id)+'/export';
+    const data=ids?await api(path,'POST',{studentIds:ids}):await api(path);
+    if(!modal.open)return;
+    const bytes=Uint8Array.from(atob(data.file),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),link=el('a');link.href=url;link.download=book.name.replace(/[<>:"/\\|?*]/g,'_')+(ids?' - selected.xlsx':'.xlsx');link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    modal.close();
+   }catch(error){busy=false;refresh();message.textContent=error.message;}
+  }
+ }
+ function menu(book){const details=el('details',null,'gradebook-menu'),summary=el('summary','⋯');summary.setAttribute('aria-label',t('Gradebook actions')+' '+book.name);details.append(summary);const items=el('div');items.append(button('Edit',()=>{details.open=false;edit(book);}),button('Edit Class Roster',()=>{details.open=false;editRoster(book);}),button('Duplicate class',()=>{details.open=false;manage(book,'duplicate');}),button('Duplicate Blank Gradebook',()=>{details.open=false;manage(book,'duplicate-blank');}),button('Download Excel',()=>{details.open=false;downloadDialog(book);}),button('Archive Gradebook',()=>{details.open=false;manage(book,'archive');}),button('Delete gradebook',()=>{details.open=false;manage(book,'delete');}));details.append(items);return details;}
 
  function editRoster(book){const modal=el('dialog',null,'gradebook-roster-dialog'),form=el('form'),text=el('textarea'),label=el('label','Class roster'),message=el('p');text.rows=16;text.setAttribute('aria-label','Class roster');const quote=v=>'"'+v.replaceAll('"','""')+'"';text.value='Student name\tStudent number\n'+book.students.map(st=>quote(st.name)+'\t'+quote(st.number)).join('\n');label.append(text);message.setAttribute('role','status');form.append(el('h2','Edit Class Roster'),el('p',book.name),label,el('p','Paste names and student numbers from a spreadsheet. Matching student numbers keep their grades. Removed students lose their gradebook entries.'),message);const actions=el('div',null,'actions'),save=button('Save roster',()=>form.requestSubmit());save.className='primary';actions.append(button('Cancel',()=>modal.close()),save);form.append(actions);modal.append(form);document.body.append(modal);modal.addEventListener('close',()=>modal.remove());const request=version;form.onsubmit=async event=>{event.preventDefault();save.disabled=true;try{const students=text.value.trim()?window.examioParseRoster(text.value):[];await api('/gradebooks/'+encodeURIComponent(book.id)+'/manage','POST',{action:'roster',revision:book.revision||0,students});modal.close();if(request===version)await load();}catch(e){message.textContent=e.message;}finally{save.disabled=false;}};modal.showModal();text.focus();}
  function edit(book){book=books.find(b=>b.id===book.id)||book;const folder=[...list.querySelectorAll('.gradebook-folder')].find(f=>f.dataset.id===book.id),body=folder.querySelector('.gradebook-body');body.replaceChildren();const history=[],undo=button('↶ Undo',()=>{const revert=history.pop();if(revert)revert();undo.disabled=!history.length;}),top=el('div',null,'actions gradebook-edit-top');undo.disabled=true;const remember=fn=>{history.push(fn);undo.disabled=false;};const track=input=>{let previous=input.value;input.addEventListener('input',()=>{const before=previous;remember(()=>{input.value=before;previous=before;});previous=input.value;});};body.append(top);const name=el('input');name.value=book.name;name.maxLength=120;name.setAttribute('aria-label','Gradebook name');track(name);body.append(name);const wrap=el('div',null,'table-wrap'),grid=el('table'),header=grid.createTHead().insertRow();header.append(el('th',''),el('th','Student name'),el('th','Student number'));const tbody=grid.createTBody(),rows=[];
@@ -177,5 +235,5 @@ window.createExamioGradebooks=function({api,t=value=>value}){
  sendSelect.onchange=updateSendLocations;
  async function sendResults(session){const request=version;sendingSession=session.id;sendSelect.replaceChildren();sendStatus.textContent=t('Loading gradebooks…');sendForm.querySelector('[type=submit]').disabled=true;$('gradebook-send-title').textContent=t('Send to Gradebook')+' · '+session.title;sendDialog.showModal();try{const choices=(await api('/gradebooks')).filter(book=>window.examioGradebookMath.importLocations(book).length);sendChoices=choices;if(request!==version||!sendDialog.open||sendingSession!==session.id)return;for(const book of choices){const option=el('option',book.name+' ('+book.students.length+')');option.value=book.id;sendSelect.append(option);}updateSendLocations();sendStatus.textContent=choices.length?'':t('Create a gradebook or select an imported quiz category in Gradebook Setup.');sendForm.querySelector('[type=submit]').disabled=!choices.length;}catch(error){if(request===version)sendStatus.textContent=error.message;}}
  $('gradebook-send-cancel').onclick=()=>sendDialog.close();sendForm.onsubmit=async event=>{event.preventDefault();if(!sendingSession||!sendSelect.value||!locationSelect.reportValidity())return;const request=version,submit=sendForm.querySelector('[type=submit]');submit.disabled=true;sendStatus.textContent=t('Sending results…');try{const result=await api('/gradebooks/'+encodeURIComponent(sendSelect.value)+'/results','POST',{sessionId:sendingSession,destination:JSON.parse(locationSelect.value)});if(request!==version)return;sendStatus.textContent=result.matched+' '+t('students matched')+' · '+result.skipped+' '+t('skipped. Roster unchanged.');books=books.map(book=>book.id===result.book.id?result.book:book);render();$('result-gradebook-status').hidden=false;}catch(error){if(request===version)sendStatus.textContent=error.message;}finally{if(request===version)submit.disabled=false;}};
- return {load,sendResults,updateTransferStatus,reset(){document.querySelectorAll('.gradebook-roster-dialog').forEach(d=>d.close());version++;badgeRequest++;$('result-gradebook-status').hidden=true;sendingSession=null;sendDialog.close();sendSelect.replaceChildren();sendStatus.textContent='';importVersion++;books=[];roster=[];list.replaceChildren();status.textContent='';dialog.close();form.reset();}};
+ return {load,sendResults,updateTransferStatus,reset(){document.querySelectorAll('.gradebook-roster-dialog,.gradebook-download').forEach(d=>d.close());version++;badgeRequest++;$('result-gradebook-status').hidden=true;sendingSession=null;sendDialog.close();sendSelect.replaceChildren();sendStatus.textContent='';importVersion++;books=[];roster=[];list.replaceChildren();status.textContent='';dialog.close();form.reset();}};
 };

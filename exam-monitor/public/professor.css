@@ -324,3 +324,11 @@ select,textarea{font:inherit;background:#fff;color:#223c31;border:1px solid #c5c
 .gradebook-assignment-title{min-height:2.8em;line-height:1.4;display:flex;align-items:center;justify-content:center;white-space:pre-line;overflow-wrap:anywhere}.gradebook-quiz-title .gradebook-assessment-drag{display:block;margin:8px auto 0}.gradebook-scores-placeholder{visibility:hidden;pointer-events:none}.gradebook-score-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-right:48px}.gradebook-score-heading .gradebook-assignment-name{font:inherit;color:inherit;min-width:180px;width:min(600px,100%);max-width:100%;box-sizing:border-box}.gradebook-score-heading span{white-space:nowrap}
 
 .gradebook-body th.gradebook-identity-heading{vertical-align:bottom}.gradebook-header-action{display:block;margin:0 0 14px;font-size:14px;font-weight:600;letter-spacing:normal;text-transform:none;white-space:nowrap}.gradebook-section-groups .gradebook-header-action{margin:0}
+
+.gradebook-download{width:min(28rem,92vw);max-height:90dvh;overflow:auto}
+.gradebook-download label,.gradebook-download .download-actions{display:flex;align-items:center;gap:.65rem;padding:.5rem 0;margin:0;cursor:pointer}
+.gradebook-download input:is([type=radio],[type=checkbox]){width:1.1rem;height:1.1rem;margin:0;flex:none}
+.gradebook-download .download-roster{max-height:36dvh;overflow:auto;border:1px solid #b6c9dc;border-radius:.5rem;padding:.4rem .8rem;margin-top:.5rem}
+.gradebook-download span{overflow-wrap:anywhere}
+.gradebook-download .download-actions{justify-content:flex-end;flex-wrap:wrap}
+.gradebook-download .download-actions button:first-child{background:#075aca;color:white}
