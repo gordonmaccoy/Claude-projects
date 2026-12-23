@@ -20,3 +20,26 @@ test('selected workbook keeps full class curve and restricts every sheet',()=>{
   if(n===1)assert.match(xml,/>A0</);
  }
 });
+test('individual grade reports preserve weighted results and isolate students',async()=>{
+ const {gradebookPdf,reportRows}=require('../gradebook-pdf');
+ const {PDFDocument}=require('pdf-lib');
+ const b=require('../gradebook-sample').sampleGradebook('test');
+ const [a,z]=b.students;
+ a.name='김민지';
+ const single=await gradebookPdf(b,[a.id]);
+ assert.ok(single.filename.startsWith(a.name));
+ assert.equal((await PDFDocument.load(single.bytes)).getPageCount(),1);
+ const data=reportRows(b,a.id);
+ assert.deepEqual(data.total,math.weighted(b,a.id));
+ assert.equal(data.rows.filter(r=>r[0]==='grade').length,b.assessments.length);
+ await assert.rejects(gradebookPdf(b,[a.id,'unknown']),{status:400});
+ b.showNames=false;
+ const zip=await gradebookPdf(b,[z.id,a.id]);
+ const entries=Object.entries(require('fflate').unzipSync(zip.bytes));
+ assert.equal(entries.length,2);
+ assert.ok(entries[0][0].startsWith(a.number));
+ for(const [name,bytes] of entries){
+  assert.ok(!name.includes(a.name)&&!name.includes(z.name));
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(),1);
+ }
+});

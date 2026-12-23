@@ -2,15 +2,19 @@ const {zipSync,strToU8}=require('fflate');
 const math=require('./public/gradebook-math');
 const escape=value=>String(value??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const col=index=>{let name='';for(index++;index;index=Math.floor((index-1)/26))name=String.fromCharCode(65+(index-1)%26)+name;return name;};
-function gradebookWorkbook(book,studentIds){
+function selectedStudents(book,studentIds){
  const key=s=>s.id||'number:'+s.number;
  const selected=studentIds===undefined?null:new Set(studentIds);
  if(selected){
   const roster=new Set(book.students.map(key));
   if(!selected.size||book.students.filter(s=>selected.has(key(s))).length!==selected.size||[...selected].some(id=>!roster.has(id))) throw require('./account-store').problem('Check the selected students and try again.',400);
  }
+ return book.students.filter(s=>!selected||selected.has(key(s)));
+}
+function gradebookWorkbook(book,studentIds){
+ const selected=studentIds!==undefined;
  // Preserve full-class ranking for curved grades. Only restrict worksheet rows.
- const columns=book.columns||['name','number'],categories=math.categories(book),students=book.students.filter(s=>!selected||selected.has(key(s))).sort((a,b)=>a[book.sortBy||'number'].localeCompare(b[book.sortBy||'number'],undefined,{numeric:(book.sortBy||'number')==='number'}));
+ const columns=book.columns||['name','number'],categories=math.categories(book),students=selectedStudents(book,studentIds).sort((a,b)=>a[book.sortBy||'number'].localeCompare(b[book.sortBy||'number'],undefined,{numeric:(book.sortBy||'number')==='number'}));
  const identity=student=>columns.map(key=>key==='name'&&book.showNames===false?'****':String(student[key]||''));
  const labels=columns.map(key=>key==='name'?'Student name':'Student number');
  const percent=value=>value==null?'—':value/100;
@@ -34,4 +38,4 @@ function gradebookWorkbook(book,studentIds){
  put('xl/styles.xml','<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4"><font><sz val="11"/><color rgb="FF123247"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF123247"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF123247"/><name val="Calibri"/></font></fonts><fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF174E78"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFDE4E4"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEAF2FA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="10">'+xf(0,0)+xf(1,0)+xf(2,2)+xf(0,0,2)+xf(0,0,10)+xf(0,3,2)+xf(0,3,10)+xf(3,4,2)+xf(3,4,10)+xf(0,0)+'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
  return Buffer.from(zipSync(files));
 }
-module.exports={gradebookWorkbook};
+module.exports={gradebookWorkbook,selectedStudents};

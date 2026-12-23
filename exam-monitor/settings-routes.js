@@ -17,6 +17,10 @@ function createSettingsController({store,config={},supportAdminEmail='',adminAll
   const ids=req.body?.studentIds;
   if(!Array.isArray(ids)||!ids.length)throw problem('Select at least one student.',400);
   const book=await store.getGradebook(req.user.id,req.params.id);
+  if(req.body.format==='pdf'){
+   const {filename,bytes}=await require('./gradebook-pdf').gradebookPdf(book,ids);
+   return res.set('Cache-Control','no-store').json({filename,file:Buffer.from(bytes).toString('base64')});
+  }
   res.json({file:require('./gradebook-export').gradebookWorkbook(book,ids).toString('base64')});
  }));
  router.get('/gradebooks/:id/export',wrap(async(req,res)=>{const book=await store.getGradebook(req.user.id,req.params.id);res.json({file:require('./gradebook-export').gradebookWorkbook(book).toString('base64')});}));
